@@ -154,15 +154,21 @@ pub enum Cmd {
 struct PrefetchKey {
     id: String,
     quality: u8,
+    replacement: crate::api::censor::AudioChoice,
 }
 
 impl PrefetchKey {
     fn current(id: &str) -> Self {
-        Self { id: id.to_owned(), quality: crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed) }
+        Self {
+            id: id.to_owned(),
+            quality: crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed),
+            replacement: crate::api::censor::audio(id),
+        }
     }
 
     fn matches(&self, id: &str) -> bool {
         self.id == id && self.quality == crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed)
+            && self.replacement == crate::api::censor::audio(id)
     }
 }
 

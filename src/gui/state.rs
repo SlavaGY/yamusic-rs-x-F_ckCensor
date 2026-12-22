@@ -219,6 +219,7 @@ pub(super) struct State {
     pub plus_warned: bool,
     pub likes_private: bool,
     pub track_id: Option<String>,
+    pub censor_revision: u64,
     pub toast_timer: Option<Timer>,
     /// Включённые серверные эксперименты оригинала (`WebNext…` с группой `on`).
     pub experiments: HashSet<String>,
@@ -246,6 +247,7 @@ impl State {
             plus_warned: false,
             likes_private: false,
             track_id: None,
+            censor_revision: 0,
             toast_timer: None,
             experiments: HashSet::new(),
             nav: NavState::default(),

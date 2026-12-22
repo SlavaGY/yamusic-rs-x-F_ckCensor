@@ -426,7 +426,7 @@ component QualityItem inherits Rectangle {
 // «Настройки звука»: выбор качества и эквалайзер.
 component SoundSettingsContent inherits Rectangle {
     width: 430px;
-    height: 353px + eq-block.height;
+    height: 417px + eq-block.height;
     property <bool> presets-open;
     in property <length> visible-top;
     in property <length> visible-height;
@@ -486,9 +486,52 @@ component SoundSettingsContent inherits Rectangle {
         clicked => { App.set-quality(2); }
     }
 
+    Rectangle {
+        x: 25px;
+        y: 287px;
+        width: 380px;
+        height: 60px;
+        Label {
+            y: 4px;
+            text: "F_ckCensor";
+            font-size: Theme.font-size-label-l;
+            font-weight: 500;
+            color: Theme.controls-color-primary-text-enabled-variant;
+        }
+        Label {
+            y: 30px;
+            width: parent.width - 44px;
+            text: App.censor-on ? App.censor-status : T.t("Оригинальные версии и тексты с GitHub");
+            overflow: elide;
+            font-size: Theme.font-size-label-s;
+            color: Theme.controls-color-primary-text-enabled;
+        }
+        Rectangle {
+            x: parent.width - 32px;
+            y: 18px;
+            width: 32px;
+            height: 20px;
+            border-radius: 10px;
+            background: App.censor-on ? Theme.controls-color-primary-default-enabled : Theme.controls-color-primary-default-disabled;
+            Rectangle {
+                x: App.censor-on ? 14px : 2px;
+                y: 2px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: App.censor-on ? #000000 : (Theme.dark ? #e6e6e6 : #ffffff);
+                animate x { duration: App.motion ? Theme.duration-transition : 0ms; }
+            }
+        }
+        TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { App.censor-toggle(); }
+        }
+    }
+
     Label {
         x: 25px;
-        y: 303px;
+        y: 367px;
         text: T.t("Эквалайзер");
         font-size: Theme.font-size-label-l;
         font-weight: 500;
@@ -496,7 +539,7 @@ component SoundSettingsContent inherits Rectangle {
     }
     Rectangle {
         x: 373px;
-        y: 305px;
+        y: 369px;
         width: 32px;
         height: 20px;
         border-radius: 10px;
@@ -521,7 +564,7 @@ component SoundSettingsContent inherits Rectangle {
 
     // Как у оригинала: выключенный эквалайзер сворачивается за 0,2 с, окно становится ниже.
     eq-block := Rectangle {
-        y: 325px;
+        y: 389px;
         height: App.eq-on ? 259px : 0;
         clip: true;
         opacity: App.eq-on ? 1 : 0;

@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::Instant;
 
-use crate::api::{Api, Res, StreamUrl, Track};
+use crate::api::{censor, Api, Res, StreamUrl, Track};
 use crate::audio::decode::Decoded;
 use crate::audio::stream::Buf;
 use crate::config::log;
@@ -12,6 +12,25 @@ use crate::player::{Audio, Msg, PrefetchKey};
 use super::Engine;
 
 pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
+    load_choice(api, t, quality, censor::audio(&t.id))
+}
+
+pub(super) fn load_choice(api: &Api, t: &Track, quality: u8, choice: censor::AudioChoice) -> Res<Audio> {
+    if let Some(path) = choice.local {
+        match Buf::local(&path).map_err(|e| e.to_string()).and_then(|b| replacement(b, "Локальный")) {
+            Ok(audio) => return Ok(audio),
+            Err(e) => log(format!("F_ckCensor {}: локальная замена недоступна ({e})", t.id)),
+        }
+    }
+    if let Some(url) = choice.remote {
+        let result = censor::open(&url, 0)
+            .and_then(|first| Buf::download(first, move |from| censor::open(&url, from)))
+            .and_then(|b| replacement(b, "F_ckCensor"));
+        match result {
+            Ok(audio) => return Ok(audio),
+            Err(e) => log(format!("F_ckCensor {}: {e}, пробуем Яндекс", t.id)),
+        }
+    }
     let link = api.stream_url(&t.id, quality)?;
     if !link.expects_flac() {
         return open_track(api, t, link);
@@ -20,6 +39,11 @@ pub(super) fn load_track(api: &Api, t: &Track, quality: u8) -> Res<Audio> {
         log(format!("трек {}: FLAC не открылся ({e}), играет mp3", t.id));
         open_track(api, t, api.mp3_url(&t.id, quality)?)
     })
+}
+
+fn replacement(buf: std::sync::Arc<Buf>, label: &str) -> Res<Audio> {
+    let src = Decoded::open(buf.reader())?;
+    Ok((buf, src, label.into()))
 }
 
 fn open_track(api: &Api, t: &Track, link: StreamUrl) -> Res<Audio> {
@@ -49,6 +73,7 @@ impl Engine {
             s.position = 0.0;
             s.duration = t.duration_ms as f32 / 1000.0;
             s.loading = true;
+            s.format.clear();
         }
         if self.prefetch.as_ref().is_some_and(|(key, _)| key.matches(&t.id)) {
             let (_, b) = self.prefetch.take().unwrap();
@@ -94,7 +119,7 @@ impl Engine {
         self.prefetching = Some(key.clone());
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let res = load_track(&api, &next, key.quality);
+            let res = load_choice(&api, &next, key.quality, key.replacement.clone());
             let _ = tx.send(Msg::Prefetch { request, key, res });
         });
     }
@@ -102,6 +127,11 @@ impl Engine {
     pub(super) fn play_loaded(&mut self, (buf, src, format): Audio) {
         let Some(t) = self.q.current.clone() else { return };
         let paused = self.paused;
+        if let Some(duration) = rodio::Source::total_duration(&src)
+            .filter(|d| !d.is_zero() && (format == "Локальный" || format == "F_ckCensor"))
+        {
+            self.sh().duration = duration.as_secs_f32();
+        }
         if !paused || self.audio.is_some() {
             if !self.ensure_audio() {
                 self.error("Не найдено аудиоустройство");

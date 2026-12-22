@@ -2,9 +2,12 @@
 
 <img src="docs/logo.png" width="112" height="112" alt="">
 
-# Yandex Music RS
+# yamusic-rs x **F_ckCensor**
 
-Yandex Music in a single 26 MB exe: the same interface, 13 times less memory.
+A fork of Yandex Music RS with [local queue restoration](docs/LOCAL_SESSION.md)
+and [native F_ckCensor support](docs/F_CKCENSOR.md) in Rust.
+
+Enable replacements in the sound settings. The download buttons below link to upstream releases.
 
 [Русский](README.md) · **English**
 

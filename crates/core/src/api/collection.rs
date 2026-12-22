@@ -255,10 +255,18 @@ impl Api {
         let pl = parse_playlist(&v).ok_or("нет данных о плейлисте")?;
         let items = v.get("tracks").and_then(|t| t.as_array()).cloned().unwrap_or_default();
         let revision = v.get("revision").and_then(Value::as_u64);
+        let detailed = items.iter().any(|i| i["track"]["title"].is_string());
         let mut tracks: Vec<Track> = items
             .iter()
             .enumerate()
-            .filter_map(|(index, i)| Some(playlist_entry_track(i, parse_track(i.get("track")?)?, revision, index)))
+            .filter_map(|(index, i)| {
+                let track = i.get("track").and_then(parse_track).or_else(|| {
+                    let id = s(i.get("id"))?;
+                    if !detailed || !super::censor::has_audio(&id) { return None; }
+                    parse_track(&serde_json::json!({"id":id,"available":false}))
+                })?;
+                Some(playlist_entry_track(i, track, revision, index))
+            })
             .collect();
         if tracks.is_empty() && !items.is_empty() {
             let ids: Vec<String> = items.iter().filter_map(|i| s(i.get("id"))).collect();

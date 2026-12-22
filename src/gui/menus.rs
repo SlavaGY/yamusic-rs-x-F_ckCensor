@@ -61,6 +61,12 @@ impl Ctx {
             self.menu_entry("next", "Играть следующим", icons.get_m_play_next(), false),
             self.menu_entry("last", "Добавить в конец очереди", icons.get_m_play_last(), false),
         ];
+        if ui.global::<App>().get_censor_on() && !t.is_nonmusic() {
+            items.push(self.menu_entry("replace-audio", "Подменить аудиофайлом", icons.get_m_trailer(), false));
+            if self.st.borrow().cfg.censor_files.contains_key(&t.id) {
+                items.push(self.menu_entry("reset-audio", "Убрать свою подмену", icons.get_m_disliked(), false));
+            }
+        }
         // Дизлайк снимается из меню любого трека, например в «Моих дизлайках» (#127).
         let disliked = if current { self.player.state().disliked } else { self.player.is_disliked(&t.id) };
         items.push(if disliked {
@@ -545,6 +551,27 @@ impl Ctx {
                 self.start();
             }
             "download" => self.download_track(t),
+            "replace-audio" | "reset-audio" => {
+                let path = if id == "replace-audio" {
+                    let files = sys::pick_audio(self.ui().window(), "F_ckCensor · MP3, FLAC, M4A");
+                    if files.is_empty() { return; }
+                    if files.len() != 1 {
+                        self.toast("Выбери один аудиофайл");
+                        return;
+                    }
+                    files.into_iter().next()
+                } else { None };
+                let mut state = self.st.borrow_mut();
+                if let Some(path) = path {
+                    state.cfg.censor_files.insert(t.id, path);
+                } else {
+                    state.cfg.censor_files.remove(&t.id);
+                }
+                yamusic_core::api::censor::set_files(&state.cfg.censor_files);
+                state.cfg.save();
+                drop(state);
+                self.toast("Изменения вступят в силу при следующей загрузке трека");
+            }
             "next" | "last" => {
                 let next = id == "next";
                 let what = if t.is_episode() { "Выпуск" } else if t.is_chapter() { "Глава" } else { "Трек" };

@@ -38,6 +38,10 @@ pub struct Config {
     pub theme: String,
     /// 0 превосходное, 1 оптимальное, 2 экономичное
     pub quality: u8,
+    /// Использовать базу замен F_ckCensor (дополнительные запросы к GitHub).
+    pub fck_censor: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub censor_files: std::collections::BTreeMap<String, String>,
     pub eq_on: bool,
     pub eq_preset: usize,
     pub eq_preamp: f32,
@@ -111,6 +115,8 @@ impl Default for Config {
             donate_hidden: String::new(),
             theme: "system".into(),
             quality: 0,
+            fck_censor: false,
+            censor_files: Default::default(),
             eq_on: false,
             eq_preset: 1,
             eq_preamp: 1.0,

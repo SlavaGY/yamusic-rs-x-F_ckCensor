@@ -282,6 +282,12 @@ export component ClassicSettings inherits Rectangle {
                     SwitchItem { title: T.t("Запускать при входе в систему"); on: App.autostart; clicked => { App.setting("autostart"); } }
                     SwitchItem { title: T.t("Высокое качество звука"); on: App.quality >= 2; clicked => { App.set-quality(App.quality >= 2 ? 1 : 2); } }
                     SwitchItem {
+                        title: "F_ckCensor";
+                        desc: App.censor-on ? App.censor-status : T.t("Оригинальные версии и тексты с GitHub");
+                        on: App.censor-on;
+                        clicked => { App.censor-toggle(); }
+                    }
+                    SwitchItem {
                         title: T.t("Логарифмическая громкость");
                         desc: T.t("Громкость меняется ровнее на слух, тихие уровни настраиваются точнее");
                         on: App.log-volume;

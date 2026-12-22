@@ -60,6 +60,16 @@ pub struct Buf {
 }
 
 impl Buf {
+    pub(crate) fn local(path: &str) -> io::Result<Arc<Self>> {
+        let file = File::open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(io::Error::other("пустой файл или каталог"));
+        }
+        let state = State { have: meta.len(), len: Some(meta.len()), done: true, err: None };
+        Ok(Arc::new(Self { file, state: Mutex::new(state), cv: Condvar::new() }))
+    }
+
     fn new() -> io::Result<Buf> {
         Ok(Buf { file: temp_file()?, state: Mutex::default(), cv: Condvar::new() })
     }

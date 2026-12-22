@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
 use super::client::{now, sign, Api, CLASSIC};
+use super::censor::catalog as replacements;
 use super::types::{
     album_card, album_tracks, artist_card, cards, parse_album, parse_artist, parse_credits, parse_lrc, parse_playlist, parse_track,
     plain_text, playlist_card, release_card, results, s, search_history, str_of, Album, Artist, ArtistFull, Card, ChartTrack, Lyrics, Res,
@@ -127,12 +128,14 @@ impl Api {
             cover: a.cover.clone(),
             color: a.color,
             listeners: info.pointer("/stats/lastMonthListeners").and_then(|x| x.as_u64()),
-            popular: tracks.get("tracks").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(parse_track).take(if CLASSIC.load(Ordering::Relaxed) { 10 } else { 5 }).collect()).unwrap_or_default(),
+            popular: replacements::artist_tracks(self, id, tracks["tracks"].as_array().into_iter()
+                .flatten().filter_map(parse_track).collect()).into_iter()
+                .take(if CLASSIC.load(Ordering::Relaxed) { 10 } else { 5 }).collect(),
             familiar_tracks: fam.pointer("/collection/trackCount").and_then(|x| x.as_u64()).unwrap_or(0)
                 + fam.pointer("/wave/trackCount").and_then(|x| x.as_u64()).unwrap_or(0),
             familiar_albums: fam.pointer("/collection/albumCount").and_then(|x| x.as_u64()).unwrap_or(0),
             studio: by_year(block("artist-studio-albums")),
-            albums: by_year(block("artist-albums")),
+            albums: by_year(replacements::artist_albums(id, block("artist-albums"))),
             playlists: block("artist-playlists"),
             compilations: block("artist-compilations"),
             similar: block("similar-artists"),
@@ -228,7 +231,8 @@ impl Api {
     /// Все альбомы исполнителя: discography-albums, direct-albums или also-albums.
     pub fn artist_albums(&self, id: &str, path: &str) -> Res<Vec<Card>> {
         let v = self.get_raw(&format!("/artists/{id}/{path}?page=0&page-size=200&sort-by=year"))?;
-        Ok(v.get("albums").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(parse_album).map(|a| album_card(&a)).collect()).unwrap_or_default())
+        let albums = v["albums"].as_array().into_iter().flatten().filter_map(parse_album).map(|a| album_card(&a)).collect();
+        Ok(if path == "also-albums" { albums } else { replacements::artist_albums(id, albums) })
     }
 
     pub fn label_albums(&self, id: &str, limit: usize, by_popularity: bool) -> Res<Vec<Card>> {
@@ -268,14 +272,12 @@ impl Api {
     }
 
     pub fn tracks(&self, ids: &[String]) -> Res<Vec<Track>> {
-        let mut out = Vec::with_capacity(ids.len());
-        for chunk in ids.chunks(250) {
-            let v = self.send(self.req(Method::POST, "/tracks").form(&[("track-ids", chunk.join(","))]))?;
-            if let Some(a) = v.as_array() {
-                out.extend(a.iter().filter_map(parse_track));
-            }
-        }
-        Ok(out)
+        replacements::tracks(self, ids)
+    }
+
+    pub(super) fn track_rows(&self, ids: &[String]) -> Res<Vec<Value>> {
+        let mut v = self.send(self.req(Method::POST, "/tracks").form(&[("track-ids", ids.join(","))]))?;
+        Ok(v.as_array_mut().map(std::mem::take).unwrap_or_default())
     }
 
     pub fn search(&self, text: &str, kind: &str) -> Res<Search> {
@@ -340,15 +342,19 @@ impl Api {
 
     pub fn artist_tracks(&self, id: &str) -> Res<Vec<Track>> {
         collect_artist_tracks(|page| self.get_raw(&format!("/artists/{id}/tracks?page={page}&page-size=100")))
+            .map(|list| replacements::artist_tracks(self, id, list))
     }
 
     pub fn album(&self, id: &str) -> Res<(Album, Vec<Track>)> {
-        let v = self.get(&format!("/albums/{id}/with-tracks"), &[])?;
+        let v = replacements::album_page(self, id, self.get(&format!("/albums/{id}/with-tracks"), &[]))?;
         let album = parse_album(&v).ok_or("нет данных об альбоме")?;
         Ok((album, album_tracks(&v)))
     }
 
     pub fn lyrics(&self, track_id: &str) -> Res<Lyrics> {
+        if let Some(lyrics) = super::censor::lyrics(track_id) {
+            return Ok(lyrics);
+        }
         let mut out = Lyrics::default();
         for format in ["LRC", "TEXT"] {
             let ts = now().as_secs().to_string();

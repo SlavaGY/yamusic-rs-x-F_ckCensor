@@ -221,6 +221,15 @@ impl Net {
         self.store.lock().unwrap().contains_key(key).then_some(())
     }
 
+    /// После смены базы перезапрашиваем только открытые страницы и текущие загрузки.
+    pub fn invalidate_catalog(&self) {
+        self.store.lock().unwrap().retain(|_, slot| {
+            slot.refresh_again = slot.loading;
+            slot.data = None;
+            slot.loading
+        });
+    }
+
     pub fn refresh(&self, key: &str) {
         let mut st = self.store.lock().unwrap();
         match st.get_mut(key) {

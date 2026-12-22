@@ -301,6 +301,9 @@ export global App {
     // Настройки звука: качество и эквалайзер.
     in-out property <bool> eq-open;
     in property <int> quality;
+    in property <bool> censor-on;
+    in property <string> censor-status;
+    callback censor-toggle();
     in property <bool> eq-on;
     in property <float> eq-preamp: 1;
     in property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

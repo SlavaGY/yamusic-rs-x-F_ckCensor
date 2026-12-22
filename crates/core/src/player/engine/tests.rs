@@ -22,6 +22,20 @@ fn failed_download_does_not_finish_or_repeat_the_track() {
 }
 
 #[test]
+fn local_replacement_uses_decoder_without_yandex_and_keeps_track_id() {
+    let api = Api::local_server("http://127.0.0.1:1".into());
+    let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
+    let choice = crate::api::censor::AudioChoice {
+        local: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/silence.mp3").into()),
+        remote: None,
+    };
+    let (buf, mut decoder, label) = super::loading::load_choice(&api, &track, 0, choice).unwrap();
+    assert!(decoder.next().is_some() && buf.done());
+    assert_eq!(label, "Локальный");
+    assert_eq!(track.id, "7");
+}
+
+#[test]
 fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
@@ -66,7 +80,15 @@ fn excellent_quality_opens_flac_and_falls_back_to_playable_mp3() {
             }
         });
         let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
-        let (_, mut decoder, label) = load_track(&api, &track, 0).unwrap();
+        let (_, mut decoder, label) = if valid_audio {
+            load_track(&api, &track, 0)
+        } else {
+            let choice = crate::api::censor::AudioChoice {
+                local: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into()),
+                remote: None,
+            };
+            super::loading::load_choice(&api, &track, 0, choice)
+        }.unwrap();
         assert_eq!(label, expected);
         assert!(decoder.next().is_some());
         let requests = worker.join().unwrap();
@@ -85,7 +107,7 @@ fn superseded_prefetch_starts_a_new_worker() {
     engine.api = Some(Api::local_server(format!("http://{}", server.local_addr().unwrap())));
     let track = crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track"})).unwrap();
     let key = PrefetchKey::current(&track.id);
-    engine.prefetching = Some(PrefetchKey { id: key.id.clone(), quality: key.quality.wrapping_add(1) });
+    engine.prefetching = Some(PrefetchKey { quality: key.quality.wrapping_add(1), ..key.clone() });
     engine.q.queue.push_back(track);
     engine.sh().duration = 10.0;
     engine.prefetch_next();

@@ -616,10 +616,12 @@ pub(super) fn playlist_remove_index(list: &Value, track: &Track) -> Res<usize> {
 }
 
 pub fn parse_track(v: &Value) -> Option<Track> {
-    if v.get("available").and_then(|x| x.as_bool()) == Some(false) {
+    let patched = super::censor::catalog::track(v);
+    let v = patched.as_ref();
+    let id = s(v.get("id"))?;
+    if v.get("available").and_then(|x| x.as_bool()) == Some(false) && !super::censor::has_audio(&id) {
         return None;
     }
-    let id = s(v.get("id"))?;
     let title = v.get("title")?.as_str()?.to_string();
     let version = str_of(v, "version");
     let artist_list = artists_of(v);
@@ -727,6 +729,8 @@ pub(super) fn radio_list(v: &Value) -> Vec<RadioStation> {
 }
 
 pub(super) fn parse_album(v: &Value) -> Option<Album> {
+    let patched = super::censor::catalog::album(v);
+    let v = patched.as_ref();
     let artist_list = artists_of(v);
     Some(Album {
         id: s(v.get("id"))?,

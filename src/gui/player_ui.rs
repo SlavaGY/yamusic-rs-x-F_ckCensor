@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use yamusic_core::api::{target, Api, SearchHistoryEntry, Track};
+use yamusic_core::api::{censor, target, Api, SearchHistoryEntry, Track};
 use yamusic_core::config::log;
 use yamusic_core::data::net_store::{Data, Net};
 use yamusic_core::fmt::mmss;
@@ -96,6 +96,14 @@ impl Ctx {
         let s = self.player.state();
         let ui = self.ui();
         let app = ui.global::<App>();
+        let (revision, status) = censor::status();
+        if app.get_censor_status().as_str() != status {
+            app.set_censor_status(status.into());
+        }
+        if self.st.borrow().censor_revision != revision {
+            self.st.borrow_mut().censor_revision = revision;
+            self.refresh_replacements();
+        }
 
         if let Status::Failed(e) = &s.status {
             // Токен отозван или истёк — обратно на экран входа.
@@ -198,7 +206,7 @@ impl Ctx {
             app.set_track_version(t.version.clone().into());
             app.set_track_album(t.album_title.clone().into());
             app.set_track_explicit(t.explicit);
-            app.set_has_lyrics(t.lyrics);
+            app.set_has_lyrics(t.lyrics || censor::has_lyrics(&t.id));
             if let Some(c) = t.color {
                 app.set_tint(player_tint(c));
                 app.set_accent(rgb(c));
@@ -421,6 +429,16 @@ impl Ctx {
 
     // ---------- настройки звука ----------
 
+    fn refresh_replacements(self: &Rc<Self>) {
+        let net = self.st.borrow().net.clone();
+        if let Some(net) = net {
+            net.invalidate_catalog();
+            self.reset_lyrics();
+            self.refresh();
+        }
+        self.st.borrow_mut().track_id = None;
+    }
+
     pub(super) fn apply_eq(&self) {
         let ui = self.ui();
         let app = ui.global::<App>();
@@ -442,6 +460,7 @@ impl Ctx {
             app.set_eq_gains(ModelRc::from(Rc::new(VecModel::from(c.eq_gains.to_vec()))));
         }
         app.set_quality(c.quality as i32);
+        app.set_censor_on(c.fck_censor);
         yamusic_core::api::QUALITY.store(c.quality, std::sync::atomic::Ordering::Relaxed);
         c.save();
     }
@@ -667,6 +686,14 @@ pub(super) fn bind(app: &App, player: &Player) {
     app.on_set_quality(|q| {
         with_ctx(|c| {
             c.st.borrow_mut().cfg.quality = q.clamp(0, 2) as u8;
+            c.apply_eq();
+        })
+    });
+    app.on_censor_toggle(|| {
+        with_ctx(|c| {
+            let enabled = !c.st.borrow().cfg.fck_censor;
+            c.st.borrow_mut().cfg.fck_censor = enabled;
+            censor::enable(enabled);
             c.apply_eq();
         })
     });

@@ -91,7 +91,11 @@ impl Ctx {
     fn track_item(&self, t: &Track) -> TrackItem {
         TrackItem {
             id: t.id.as_str().into(),
-            title: t.title.clone().into(),
+            title: if yamusic_core::api::censor::has_audio(&t.id) {
+                format!("{} ✦", t.title).into()
+            } else {
+                t.title.as_str().into()
+            },
             version: t.version.clone().into(),
             artists: t.artists.clone().into(),
             album: t.album_title.clone().into(),
@@ -158,6 +162,8 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
     // он сохраняется вместе с остальными настройками и уже не меняется сам.
     let first_run = !yamusic_core::config::dir().join("config.json").exists();
     let mut cfg = Config::load();
+    yamusic_core::api::censor::set_files(&cfg.censor_files);
+    yamusic_core::api::censor::enable(cfg.fck_censor);
     if first_run {
         let preferred = sys::preferred_languages();
         cfg.lang = crate::i18n::system_lang(&preferred, crate::i18n::available()).into();
