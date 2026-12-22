@@ -144,16 +144,16 @@ fn changing_quality_discards_ready_and_inflight_prefetch() {
 fn login_retries_after_network_error() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
     e.api = Some(Api::new(""));
-    e.handle(Msg::Account(Err("сеть: operation timed out".into())));
+    e.handle(Msg::Account(e.login_id, Err("сеть: operation timed out".into())));
     assert!(matches!(e.sh().status, Status::Failed(_)));
     assert!(e.api.is_some());
     let (at, n) = e.account_retry.expect("повтор назначен");
     assert_eq!(n, 1);
     assert!(at > Instant::now() + Duration::from_millis(1500));
-    e.handle(Msg::Account(Err("сеть: connection refused".into())));
+    e.handle(Msg::Account(e.login_id, Err("сеть: connection refused".into())));
     assert_eq!(e.sh().status, Status::Connecting);
     assert_eq!(e.account_retry.map(|(_, n)| n), Some(2));
-    e.handle(Msg::Account(Err("нет доступа (HTTP 401) — токен не подошёл или истёк.".into())));
+    e.handle(Msg::Account(e.login_id, Err("нет доступа (HTTP 401) — токен не подошёл или истёк.".into())));
     assert!(e.account_retry.is_none() && e.api.is_none());
     assert_eq!(account_retry_delay(1), Duration::from_secs(2));
     assert_eq!(account_retry_delay(5), Duration::from_secs(30));
@@ -366,4 +366,32 @@ fn stream_and_decode() {
     let dec = Decoded::open(Cursor::new(bytes)).expect("decode");
     let samples = dec.take(44100).count();
     assert!(samples > 1000);
+}
+
+#[test]
+fn local_resume_is_paused_ignores_stale_replies_and_flushes_on_exit() {
+    let path = std::env::temp_dir().join(format!("yamusic-session-{}-engine.json", std::process::id()));
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    e.local = local_session::Store::new(path.clone());
+    e.uid = "42".into();
+    let queue = || Box::new(QueueState {
+        current: crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track", "durationMs": 120000})),
+        ..Default::default()
+    });
+    e.handle(Msg::LocalResume(e.gen + 1, queue(), 1.0));
+    assert!(e.q.current.is_none());
+    e.handle(Msg::LocalResume(e.gen, queue(), 22.0));
+    assert!(e.paused && e.sh().resumed);
+    assert_eq!(e.resume_at.as_ref().unwrap().1, 22.0);
+    e.handle(Msg::LocalResume(e.gen, queue(), 3.0));
+    assert_eq!(e.resume_at.as_ref().unwrap().1, 22.0);
+    e.loaded = true;
+    e.held_pos = Some(23.5);
+    let (done, wait) = mpsc::channel();
+    e.cmd(Cmd::Leave(done));
+    wait.recv_timeout(Duration::from_secs(2)).unwrap();
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(data["position_ms"], 23500);
+    e.cmd(Cmd::Logout);
+    assert!(!path.exists());
 }

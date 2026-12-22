@@ -1,6 +1,7 @@
 //! Движок воспроизведения: очередь, сессия волны, предзагрузка и аудиопоток.
 
 mod engine;
+mod local_session;
 mod queue;
 pub mod trailer;
 mod wave_session;
@@ -27,7 +28,7 @@ pub enum Status {
     Failed(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ListKind {
     Playlist,
     Album,
@@ -37,7 +38,7 @@ pub enum ListKind {
 }
 
 /// Что сейчас играет.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     #[default]
     Wave,
@@ -57,13 +58,13 @@ impl Source {
 }
 
 /// Что играть, когда список закончится.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum After {
     Loop,
     Wave(Source),
 }
 
-#[derive(Clone, Copy, PartialEq, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Repeat {
     #[default]
     Off,
@@ -182,13 +183,14 @@ impl Reaction {
 enum Msg {
     Cmd(Cmd),
     Seek { seconds: f32, track_generation: u64, request: u64 },
-    Account(Res<Account>),
+    Account(u64, Res<Account>),
     Likes(String, Res<Vec<String>>),
     Dislikes(String, Res<Vec<String>>),
     ReactionFinished { uid: String, id: String, seq: u64, kind: Reaction, remove: bool, result: Res<()> },
     Batch { res: Res<Batch>, replace: bool, gen: u64 },
     Audio { gen: u64, res: Res<Audio> },
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
+    LocalResume(u64, Box<queue::QueueState>, f32),
     Resume(u64, Res<Option<Resume>>),
     Remote { request: u64, paused: bool, res: Res<Option<Resume>> },
     TransferOut,
