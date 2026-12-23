@@ -195,6 +195,7 @@ pub fn run(start_hidden: bool) -> Result<(), slint::PlatformError> {
 
     yamusic_core::api::ALLOW_EXPLICIT.store(cfg.allow_explicit, Ordering::Relaxed);
     let player = Player::spawn(notifier());
+    player.send(Cmd::SessionMode(cfg.session_mode));
     player.send(Cmd::Volume(cfg.volume));
     if cfg.log_volume {
         player.send(Cmd::Loudness(Loudness::Decibels));

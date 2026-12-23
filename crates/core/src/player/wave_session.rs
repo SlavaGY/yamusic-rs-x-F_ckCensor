@@ -124,11 +124,6 @@ pub(super) struct Resume {
     pub order: Option<Vec<usize>>,
 }
 
-pub(super) fn fetch_resume(api: &Api) -> Res<Option<Resume>> {
-    let p = crate::api::ynison::playing(api.token(), &crate::api::ynison::device_id())?;
-    resolve_playing(api, p)
-}
-
 pub(super) fn resolve_playing(api: &Api, p: Playing) -> Res<Option<Resume>> {
     let Some(current) = p.track_id() else { return Ok(None) };
     // Волна дальше подберёт треки сама, из её очереди нужен только текущий.

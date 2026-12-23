@@ -105,9 +105,21 @@ pub fn transfer(token: &str, my_id: &str, target_id: &str, now: Option<Now>) -> 
 /// Состояние плеера с сервера. Подключаемся «тенью»: в списке устройств нас не видно, и чужое
 /// состояние мы не перезаписываем.
 pub fn playing(token: &str, device_id: &str) -> Res<Playing> {
+    last_played(token, device_id).map(|(playing, _, _)| playing)
+}
+
+// Время самого события, а не время получения ответа или изменения громкости.
+fn playback_version(state: &Value) -> (u64, &str) {
+    let v = &state["player_state"]["status"]["version"];
+    (num(&v["timestamp_ms"]).unwrap_or_default(), v["device_id"].as_str().unwrap_or_default())
+}
+
+pub(crate) fn last_played(token: &str, device_id: &str) -> Res<(Playing, u64, String)> {
     let (mut ws, state) = connect(token, device_id, None)?;
     let _ = ws.close(None);
-    parse(&state).ok_or_else(|| "ynison: пустое состояние".into())
+    let (at, device) = playback_version(&state);
+    let playing = parse(&state).ok_or("ynison: пустое состояние")?;
+    Ok((playing, at, device.to_owned()))
 }
 
 /// Трек в очереди, которую видят другие клиенты.
@@ -481,6 +493,16 @@ fn parse(state: &Value) -> Option<Playing> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resume_uses_status_timestamp_not_response_clock() {
+        let mut state = serde_json::json!({"timestamp_ms":9999, "player_state":{
+            "status":{"version":{"timestamp_ms":"1234","device_id":"phone"}}}});
+        assert_eq!(super::playback_version(&state), (1234, "phone"));
+        state["player_state"]["status"]["version"]["timestamp_ms"] = 2345.into();
+        assert_eq!(super::playback_version(&state), (2345, "phone"));
+        assert_eq!(super::playback_version(&serde_json::json!({})), (0, ""));
+    }
+
     #[test]
     fn shuffle_requires_a_permutation() {
         for order in [[0, 0], [1, 2], [0, -1]] {

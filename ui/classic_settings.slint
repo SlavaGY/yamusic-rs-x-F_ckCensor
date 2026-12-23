@@ -271,6 +271,13 @@ export component ClassicSettings inherits Rectangle {
                     y: 0;
                     width: 372px;
                     alignment: start;
+                    Heading { text: T.t("При запуске"); }
+                    for option[i] in ["С последнего устройства", "Только с этого компьютера", "Спрашивать о новой сессии"]: RadioOption {
+                        text: T.t(option);
+                        selected: App.session-mode == i;
+                        clicked => { App.set-session-mode(i); }
+                    }
+                    Rectangle { height: 32px; }
                     Heading { text: T.t("Интерфейс"); }
                     Rectangle { height: 20px; }
                     RadioOption { text: T.t("Современный"); selected: !App.classic; clicked => { App.setting("skin:modern"); } }

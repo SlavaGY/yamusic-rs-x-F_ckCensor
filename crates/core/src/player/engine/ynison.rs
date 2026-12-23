@@ -12,7 +12,7 @@ use crate::player::Msg;
 
 use super::Engine;
 
-const YNISON_EVERY: Duration = Duration::from_secs(60);
+const YNISON_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct Ynison {

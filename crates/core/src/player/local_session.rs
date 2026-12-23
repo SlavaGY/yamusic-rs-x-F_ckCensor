@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use super::queue::{ListPlay, QueueState};
 use super::{After, Repeat, Source};
 use crate::api::{Api, Track};
-use crate::config::{log, write_private};
+use crate::config::{log, write_private, SessionMode};
+use super::wave_session::{resolve_playing, Resume};
+use crate::api::ynison;
 
 const VERSION: u8 = 1;
 const INTERVAL: Duration = Duration::from_secs(10);
@@ -46,6 +48,8 @@ struct List {
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     version: u8,
+    #[serde(default)]
+    played_at_ms: u64,
     uid: String,
     source: Source,
     list: Option<List>,
@@ -67,6 +71,7 @@ impl Snapshot {
         }
         Some(Self {
             version: VERSION,
+            played_at_ms: now_ms(),
             uid: uid.to_owned(),
             source: q.source.clone(),
             list: q.list.as_ref().map(|l| List {
@@ -89,7 +94,11 @@ impl Snapshot {
         if uid.is_empty() || path.metadata().ok()?.len() > MAX_BYTES {
             return None;
         }
-        let s: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let mut s: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        // Первые версии session.json не содержали времени события.
+        if s.played_at_ms == 0 {
+            s.played_at_ms = path.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+        }
         (s.version == VERSION && s.uid == uid && !s.current.0.is_empty()
             && s.list.is_some() == s.source.station().is_none()
             && s.list_history <= s.history.len() && s.returned <= s.queue.len()).then_some(s)
@@ -148,10 +157,63 @@ impl Snapshot {
     }
 }
 
-pub(super) fn load(path: &Path, uid: &str, api: &Api) -> Option<(QueueState, f32)> {
-    let saved = Snapshot::read(path, uid)?;
-    let tracks = api.tracks(&saved.ids()).ok()?;
-    saved.restore(tracks, crate::api::allow_explicit())
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+pub(super) enum Startup {
+    Local(Box<QueueState>, f32, u64),
+    Cloud(Resume, u64),
+    Ask { local: Box<Startup>, cloud: Resume, at: u64 },
+    Empty,
+}
+
+fn newer(local: u64, at: u64, writer: &str, device: &str) -> bool {
+    at > local && writer != device && at <= now_ms().saturating_add(300_000)
+}
+
+/// Читаем Ynison параллельно с метаданными локальной очереди. Закрытый канал
+/// отбрасывает запоздалый ответ, если восстановились из файла по таймауту.
+pub(super) fn load(path: &Path, uid: &str, api: &Api, mode: SessionMode) -> Startup {
+    let saved = Snapshot::read(path, uid);
+    let lookup = (mode != SessionMode::Local).then(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let token = api.token().to_owned();
+        thread::spawn(move || {
+            let device = ynison::device_id();
+            let reply = ynison::last_played(&token, &device);
+            let _ = tx.send((device, reply));
+        });
+        rx
+    });
+    let local = saved.and_then(|s| {
+        let at = s.played_at_ms;
+        let tracks = api.tracks(&s.ids()).ok()?;
+        let (q, pos) = s.restore(tracks, crate::api::allow_explicit())?;
+        Some(Startup::Local(Box::new(q), pos, at))
+    }).unwrap_or(Startup::Empty);
+    let Some(rx) = lookup else { return local };
+    let wait = if matches!(local, Startup::Empty) { 15 } else { 4 };
+    let Ok((device, Ok((p, at, writer)))) = rx.recv_timeout(Duration::from_secs(wait)) else { return local };
+    if let Startup::Local(_, _, saved_at) = &local {
+        if !newer(*saved_at, at, &writer, &device) {
+            return local;
+        }
+    }
+    let Ok(Some(mut cloud)) = resolve_playing(api, p) else { return local };
+    let Some(track) = cloud.tracks.get(cloud.index) else { return local };
+    if (!crate::api::allow_explicit() && track.explicit)
+        || (track.duration_ms > 0 && cloud.position >= track.duration_ms as f32 / 1000.0)
+    {
+        return local;
+    }
+    cloud.position = cloud.position.max(0.0);
+    let at = at.min(now_ms());
+    if mode == SessionMode::Ask && !matches!(local, Startup::Empty) {
+        Startup::Ask { local: Box::new(local), cloud, at }
+    } else {
+        Startup::Cloud(cloud, at)
+    }
 }
 
 /// Запись идёт отдельно от звука и сетевых задач. Не копим очередь снимков:
@@ -161,11 +223,13 @@ pub(super) struct Store {
     writer: Option<JoinHandle<()>>,
     last: Option<(u64, bool, Instant)>,
     pub dirty: bool,
+    /// Не освежаем старую сессию просто из-за запуска/выхода на паузе.
+    pub paused_at: Option<u64>,
 }
 
 impl Store {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, writer: None, last: None, dirty: false }
+        Self { path, writer: None, last: None, dirty: false, paused_at: None }
     }
 
     pub fn flush(&mut self) {
@@ -177,6 +241,7 @@ impl Store {
     pub fn clear(&mut self) {
         self.flush();
         self.last = None;
+        self.paused_at = None;
         self.dirty = false;
         for path in [&self.path, &self.path.with_extension("json.tmp")] {
             if let Err(e) = std::fs::remove_file(path) {
@@ -194,7 +259,12 @@ impl Store {
         if self.writer.as_ref().is_some_and(|w| !w.is_finished()) {
             return;
         }
-        let Some(snapshot) = Snapshot::capture(uid, q, position_ms) else { return };
+        let Some(mut snapshot) = Snapshot::capture(uid, q, position_ms) else { return };
+        if paused {
+            snapshot.played_at_ms = *self.paused_at.get_or_insert(snapshot.played_at_ms);
+        } else {
+            self.paused_at = None;
+        }
         let path = self.path.clone();
         self.writer = Some(thread::spawn(move || {
             if let Err(e) = snapshot.write(&path) {
@@ -210,6 +280,34 @@ impl Store {
 mod tests {
     use super::*;
     use crate::player::ListKind;
+
+    #[test]
+    fn only_a_newer_foreign_status_can_replace_local_queue() {
+        assert!(newer(10, 11, "phone", "pc"));
+        assert!(newer(10, 11, "pc", "phone"));
+        assert!(!newer(10, 11, "pc", "pc"));
+        assert!(!newer(10, 10, "phone", "pc"));
+        assert!(!newer(10, 9, "phone", "pc"));
+        assert!(!newer(10, 0, "phone", "pc"));
+        assert!(!newer(10, u64::MAX, "phone", "pc"));
+    }
+
+    #[test]
+    fn opening_and_closing_a_paused_track_preserves_event_time() {
+        let path = std::env::temp_dir().join(format!("yamusic-session-{}-clock.json", std::process::id()));
+        let mut store = Store::new(path.clone());
+        store.paused_at = Some(12345);
+        for _ in 0..2 {
+            store.dirty = true;
+            store.checkpoint("42", &playlist(), 1, true, 600);
+            store.flush();
+            assert_eq!(Snapshot::read(&path, "42").unwrap().played_at_ms, 12345);
+        }
+        store.checkpoint("42", &playlist(), 1, false, 700);
+        store.flush();
+        assert!(Snapshot::read(&path, "42").unwrap().played_at_ms > 12345);
+        store.clear();
+    }
 
     fn track(id: u64) -> Track {
         crate::api::parse_track(&serde_json::json!({"id": id, "title": "test", "durationMs": 90000})).unwrap()

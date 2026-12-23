@@ -98,6 +98,7 @@ pub struct Shared {
     pub error: Option<(String, Instant)>,
     /// Трек продолжен с того места, где его оставили в прошлый раз: плеер виден сразу, на паузе.
     pub resumed: bool,
+    pub session_offer: String,
     /// Формат играющего файла: «MP3 320», «AAC».
     pub format: String,
     /// Сколько прослушиваний принял сервер: по нему обновляется история.
@@ -113,6 +114,8 @@ pub enum Loudness {
 }
 
 pub enum Cmd {
+    SessionMode(crate::config::SessionMode),
+    ChooseSession(bool),
     Login(String),
     Logout,
     PlayPause,
@@ -196,8 +199,7 @@ enum Msg {
     Batch { res: Res<Batch>, replace: bool, gen: u64 },
     Audio { gen: u64, res: Res<Audio> },
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
-    LocalResume(u64, Box<queue::QueueState>, f32),
-    Resume(u64, Res<Option<Resume>>),
+    Startup(u64, u64, Box<local_session::Startup>),
     Remote { request: u64, paused: bool, res: Res<Option<Resume>> },
     TransferOut,
     Claimed { res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },

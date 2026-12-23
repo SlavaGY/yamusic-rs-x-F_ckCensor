@@ -391,6 +391,28 @@ fn stream_and_decode() {
 }
 
 #[test]
+fn choose_session_restores_only_the_selected_track_on_pause() {
+    for use_cloud in [true, false] {
+        let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+        let track = |id: u32| crate::api::parse_track(&serde_json::json!({"id": id, "title": "Song", "durationMs": 240000})).unwrap();
+        let q = QueueState { current: Some(track(1)), ..Default::default() };
+        let cloud = Resume {
+            source: Source::Wave, tracks: vec![track(2)], index: 0, position: 157.0, repeat: Repeat::Off, order: None,
+        };
+        let prompt = Startup::Ask { local: Box::new(Startup::Local(Box::new(q), 11.0, 100)), cloud, at: 200 };
+        e.handle(Msg::Startup(e.gen, 0, Box::new(prompt)));
+        assert!(e.sh().session_offer.contains("2:37"));
+        assert!(e.q.current.is_none());
+        e.cmd(Cmd::ChooseSession(use_cloud));
+        let current = e.ynison_now().unwrap();
+        assert_eq!(current.tracks[current.index].id, if use_cloud { "2" } else { "1" });
+        assert_eq!(current.playback.progress_ms, if use_cloud { 157000 } else { 11000 });
+        assert!(current.playback.paused && e.ynison.session.is_none());
+        assert!(e.sh().session_offer.is_empty());
+    }
+}
+
+#[test]
 fn local_resume_is_paused_ignores_stale_replies_and_flushes_on_exit() {
     let path = std::env::temp_dir().join(format!("yamusic-session-{}-engine.json", std::process::id()));
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
@@ -400,12 +422,14 @@ fn local_resume_is_paused_ignores_stale_replies_and_flushes_on_exit() {
         current: crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track", "durationMs": 120000})),
         ..Default::default()
     });
-    e.handle(Msg::LocalResume(e.gen + 1, queue(), 1.0));
+    e.handle(Msg::Startup(e.gen + 1, 0, Box::new(Startup::Local(queue(), 1.0, 1))));
     assert!(e.q.current.is_none());
-    e.handle(Msg::LocalResume(e.gen, queue(), 22.0));
+    e.handle(Msg::Startup(e.gen, 1, Box::new(Startup::Local(queue(), 1.0, 1))));
+    assert!(e.q.current.is_none());
+    e.handle(Msg::Startup(e.gen, 0, Box::new(Startup::Local(queue(), 22.0, 1))));
     assert!(e.paused && e.sh().resumed);
     assert_eq!(e.resume_at.as_ref().unwrap().1, 22.0);
-    e.handle(Msg::LocalResume(e.gen, queue(), 3.0));
+    e.handle(Msg::Startup(e.gen, 0, Box::new(Startup::Local(queue(), 3.0, 1))));
     assert_eq!(e.resume_at.as_ref().unwrap().1, 22.0);
     e.loaded = true;
     e.held_pos = Some(23.5);
