@@ -391,53 +391,36 @@ fn stream_and_decode() {
 }
 
 #[test]
-fn choose_session_restores_only_the_selected_track_on_pause() {
-    for use_cloud in [true, false] {
-        let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
-        let track = |id: u32| crate::api::parse_track(&serde_json::json!({"id": id, "title": "Song", "durationMs": 240000})).unwrap();
-        let q = QueueState { current: Some(track(1)), ..Default::default() };
-        let cloud = Resume {
-            source: Source::Wave, tracks: vec![track(2)], index: 0, position: 157.0, repeat: Repeat::Off, order: None,
-        };
-        let prompt = Startup::Ask { local: Box::new(Startup::Local(Box::new(q), 11.0, 100)), cloud, at: 200 };
-        e.handle(Msg::Startup(e.gen, 0, Box::new(prompt)));
-        assert!(e.sh().session_offer.contains("2:37"));
-        assert!(e.q.current.is_none());
-        e.cmd(Cmd::ChooseSession(use_cloud));
-        let current = e.ynison_now().unwrap();
-        assert_eq!(current.tracks[current.index].id, if use_cloud { "2" } else { "1" });
-        assert_eq!(current.playback.progress_ms, if use_cloud { 157000 } else { 11000 });
-        assert!(current.playback.paused && e.ynison.session.is_none());
-        assert!(e.sh().session_offer.is_empty());
+fn failed_transfer_does_not_resume_or_report_success() {
+    let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
+    for res in [Ok(None), Err("offline".into())] {
+        let (tx, rx) = mpsc::channel();
+        e.handle(Msg::Claimed { res, done: Box::new(move |result| tx.send(result).unwrap()) });
+        assert!(rx.try_recv().unwrap().is_err());
+        assert!(e.paused && e.q.current.is_none());
     }
 }
 
 #[test]
-fn local_resume_is_paused_ignores_stale_replies_and_flushes_on_exit() {
-    let path = std::env::temp_dir().join(format!("yamusic-session-{}-engine.json", std::process::id()));
+fn ynison_resume_is_paused_and_ignores_late_replies() {
     let mut e = Engine::new(mpsc::channel().0, Default::default(), Default::default(), Arc::new(|| {}), Default::default());
-    e.local = local_session::Store::new(path.clone());
-    e.uid = "42".into();
-    let queue = || Box::new(QueueState {
-        current: crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track", "durationMs": 120000})),
-        ..Default::default()
-    });
-    e.handle(Msg::Startup(e.gen + 1, 0, Box::new(Startup::Local(queue(), 1.0, 1))));
+    let reply = |generation, position| Msg::Resume(generation, Ok(Some(crate::player::wave_session::Resume {
+        source: Source::Wave,
+        tracks: vec![crate::api::parse_track(&serde_json::json!({"id": 7, "title": "track", "durationMs": 120000})).unwrap()],
+        index: 0,
+        position,
+        repeat: Repeat::Off,
+        order: None,
+    })));
+    e.handle(reply(e.gen + 1, 1.0));
     assert!(e.q.current.is_none());
-    e.handle(Msg::Startup(e.gen, 1, Box::new(Startup::Local(queue(), 1.0, 1))));
+    e.wave.fetching = true;
+    e.handle(reply(e.gen, 2.0));
     assert!(e.q.current.is_none());
-    e.handle(Msg::Startup(e.gen, 0, Box::new(Startup::Local(queue(), 22.0, 1))));
+    e.wave.fetching = false;
+    e.handle(reply(e.gen, 22.0));
     assert!(e.paused && e.sh().resumed);
     assert_eq!(e.resume_at.as_ref().unwrap().1, 22.0);
-    e.handle(Msg::Startup(e.gen, 0, Box::new(Startup::Local(queue(), 3.0, 1))));
+    e.handle(reply(e.gen, 3.0));
     assert_eq!(e.resume_at.as_ref().unwrap().1, 22.0);
-    e.loaded = true;
-    e.held_pos = Some(23.5);
-    let (done, wait) = mpsc::channel();
-    e.cmd(Cmd::Leave(done));
-    wait.recv_timeout(Duration::from_secs(2)).unwrap();
-    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(data["position_ms"], 23500);
-    e.cmd(Cmd::Logout);
-    assert!(!path.exists());
 }

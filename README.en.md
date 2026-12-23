@@ -4,7 +4,7 @@
 
 # yamusic-rs x **F_ckCensor**
 
-A fork of Yandex Music RS with [local queue restoration](docs/LOCAL_SESSION.md)
+A fork of Yandex Music RS with [cross-device playback via Ynison](docs/YNISON.md)
 and [native F_ckCensor support](docs/F_CKCENSOR.md) in Rust.
 
 Enable replacements in the sound settings. The download buttons below link to upstream releases.

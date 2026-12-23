@@ -304,10 +304,6 @@ export global App {
     in property <bool> censor-on;
     in property <string> censor-status;
     callback censor-toggle();
-    in property <int> session-mode;
-    in property <string> session-offer;
-    callback set-session-mode(int);
-    callback choose-session(bool);
     in property <bool> eq-on;
     in property <float> eq-preamp: 1;
     in property <[float]> eq-gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

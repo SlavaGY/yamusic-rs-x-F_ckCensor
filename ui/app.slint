@@ -1,7 +1,6 @@
 // Главное окно: своя рамка, навбар, страницы, нижний плеер и всплывающие слои поверх.
 
 import { Theme } from "theme.slint";
-import { SessionOffer } from "session_offer.slint";
 import { Icons, Icon, IconButton, CircleButton, PillButton, Cover, Shimmer, Fade, TipLayer, Label } from "widgets.slint";
 import { Navbar } from "navbar.slint";
 import { PlayerBar, MiniPlayer } from "playerbar.slint";
@@ -514,13 +513,6 @@ export component AppWindow inherits Window {
     if own-frame && !App.maximized: ResizeEdge { dir: 7; x: 0; y: 0; width: 8px; height: 8px; }
     if own-frame && !App.maximized: ResizeEdge { dir: 5; x: 0; y: parent.height - 8px; width: 8px; height: 8px; }
     if own-frame && !App.maximized: ResizeEdge { dir: 3; x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px; }
-
-    if !App.logged-out && !App.mini && App.session-offer != "": SessionOffer {
-        width: root.width;
-        height: root.height;
-        description: App.session-offer;
-        choose(cloud) => { App.choose-session(cloud); }
-    }
 
     // Уведомление, как BaseNotification: полупрозрачная плашка, обложка 40 и текст.
     // Въезд и уход — переход Slide из react-toastify (`Toastify--animate` 0,7 с, кривая ease):

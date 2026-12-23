@@ -96,9 +96,6 @@ impl Ctx {
         let s = self.player.state();
         let ui = self.ui();
         let app = ui.global::<App>();
-        if app.get_session_offer().as_str() != s.session_offer {
-            app.set_session_offer(s.session_offer.as_str().into());
-        }
         let (revision, status) = censor::status();
         if app.get_censor_status().as_str() != status {
             app.set_censor_status(status.into());
@@ -463,7 +460,6 @@ impl Ctx {
             app.set_eq_gains(ModelRc::from(Rc::new(VecModel::from(c.eq_gains.to_vec()))));
         }
         app.set_quality(c.quality as i32);
-        app.set_session_mode(c.session_mode as i32);
         app.set_censor_on(c.fck_censor);
         yamusic_core::api::QUALITY.store(c.quality, std::sync::atomic::Ordering::Relaxed);
         c.save();
@@ -693,15 +689,6 @@ pub(super) fn bind(app: &App, player: &Player) {
             c.apply_eq();
         })
     });
-    app.on_set_session_mode(|index| {
-        with_ctx(|c| {
-            let mode = yamusic_core::config::SessionMode::from_index(index);
-            c.st.borrow_mut().cfg.session_mode = mode;
-            c.player.send(Cmd::SessionMode(mode));
-            c.apply_eq();
-        })
-    });
-    app.on_choose_session(|cloud| with_ctx(|c| c.player.send(Cmd::ChooseSession(cloud))));
     app.on_censor_toggle(|| {
         with_ctx(|c| {
             let enabled = !c.st.borrow().cfg.fck_censor;

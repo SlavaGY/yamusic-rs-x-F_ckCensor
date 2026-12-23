@@ -10,26 +10,6 @@ pub const CROSSFADE_SECS: u32 = 6;
 /// Сколько секунд можно выбрать ползунком кроссфейда.
 pub const CROSSFADE_RANGE: std::ops::RangeInclusive<u32> = 1..=10;
 
-/// Источник очереди при входе в аккаунт. Не меняет управление уже играющим устройством.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionMode {
-    #[default]
-    Auto,
-    Local,
-    Ask,
-}
-
-impl SessionMode {
-    pub fn from_index(index: i32) -> Self {
-        match index {
-            1 => Self::Local,
-            2 => Self::Ask,
-            _ => Self::Auto,
-        }
-    }
-}
-
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Config {
@@ -60,7 +40,6 @@ pub struct Config {
     pub quality: u8,
     /// Использовать базу замен F_ckCensor (дополнительные запросы к GitHub).
     pub fck_censor: bool,
-    pub session_mode: SessionMode,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub censor_files: std::collections::BTreeMap<String, String>,
     pub eq_on: bool,
@@ -137,7 +116,6 @@ impl Default for Config {
             theme: "system".into(),
             quality: 0,
             fck_censor: false,
-            session_mode: SessionMode::Auto,
             censor_files: Default::default(),
             eq_on: false,
             eq_preset: 1,

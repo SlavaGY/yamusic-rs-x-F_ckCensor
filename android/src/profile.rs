@@ -53,10 +53,6 @@ pub fn bind(ui: &App, player: &Player) {
     });
     apply_theme(ui);
     p.set_kids(!c.allow_explicit);
-    p.set_session_mode(c.session_mode as i32);
-    player.send(Cmd::SessionMode(c.session_mode));
-    let choice_player = player.clone();
-    p.on_choose_session(move |cloud| choice_player.send(Cmd::ChooseSession(cloud)));
     api::censor::set_files(&c.censor_files);
     api::censor::enable(c.fck_censor);
     p.set_censor_on(c.fck_censor);
@@ -94,11 +90,6 @@ pub fn bind(ui: &App, player: &Player) {
             pl.send(Cmd::AllowExplicit(allow));
         }
         c.allow_explicit = allow;
-        let mode = yamusic_core::config::SessionMode::from_index(p.get_session_mode());
-        if c.session_mode != mode {
-            c.session_mode = mode;
-            pl.send(Cmd::SessionMode(mode));
-        }
         if c.fck_censor != p.get_censor_on() {
             c.fck_censor = p.get_censor_on();
             api::censor::enable(c.fck_censor);

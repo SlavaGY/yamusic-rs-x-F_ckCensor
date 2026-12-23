@@ -25,9 +25,8 @@ use crate::audio::output::Output;
 use crate::audio::stream::Buf;
 use crate::config::log;
 
-use super::local_session::{self, Startup};
 use super::queue::QueueState;
-use super::wave_session::{Feedback, WaveTracker};
+use super::wave_session::{fetch_resume, Feedback, WaveTracker};
 use super::{Audio, Cmd, Job, Likes, Loudness, Msg, Notify, PrefetchKey, Reaction, Repeat, Shared, Source, Status};
 
 use reactions::ReactionWrite;
@@ -73,9 +72,6 @@ pub(super) struct Engine {
     api: Option<Api>,
     uid: String,
     q: QueueState,
-    local: local_session::Store,
-    session_mode: crate::config::SessionMode,
-    offer: Option<Box<Startup>>,
     login_id: u64,
     wave: WaveTracker,
     current_buf: Option<Arc<Buf>>,
@@ -131,9 +127,6 @@ impl Engine {
             api: None,
             uid: String::new(),
             q: QueueState::default(),
-            local: local_session::Store::new(crate::config::dir().join("session.json")),
-            session_mode: Default::default(),
-            offer: None,
             login_id: 0,
             wave: WaveTracker::default(),
             current_buf: None,
@@ -176,23 +169,7 @@ impl Engine {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             self.tick();
-            self.checkpoint();
         }
-    }
-
-    fn checkpoint(&mut self) {
-        if self.loaded && !self.ynison.remote_pending {
-            if let Some(p) = self.playback() {
-                self.local.checkpoint(&self.uid, &self.q, self.gen, self.paused, p.progress_ms);
-            }
-        }
-    }
-
-    fn flush_session(&mut self) {
-        self.local.flush();
-        self.local.dirty = true;
-        self.checkpoint();
-        self.local.flush();
     }
 
     pub(super) fn sh(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -241,9 +218,6 @@ impl Engine {
 
     fn reset(&mut self) {
         self.login_id += 1;
-        self.offer = None;
-        self.local.paused_at = None;
-        self.sh().session_offer.clear();
         self.uid.clear();
         self.progress.clear();
         self.ynison.reset();
@@ -397,7 +371,8 @@ impl Engine {
                         self.apply_resume(r);
                         self.ynison.remote_load = None;
                     }
-                    _ => self.resume(),
+                    Ok(None) => return done(Err("Ynison не вернул трек для переноса".into())),
+                    Err(e) => return done(Err(e)),
                 }
                 done(Ok(()));
             }
@@ -424,12 +399,8 @@ impl Engine {
                     if let Some(api) = self.api.clone() {
                         let tx = self.tx.clone();
                         let (resume_api, resume_tx, gen) = (api.clone(), tx.clone(), self.gen);
-                        let path = self.local.path.clone();
-                        let owner = acc.uid.clone();
-                        let (mode, request) = (self.session_mode, self.ynison.remote_request);
                         thread::spawn(move || {
-                            let startup = local_session::load(&path, &owner, &resume_api, mode);
-                            let _ = resume_tx.send(Msg::Startup(gen, request, Box::new(startup)));
+                            let _ = resume_tx.send(Msg::Resume(gen, fetch_resume(&resume_api)));
                         });
                         let uid = acc.uid;
                         thread::spawn(move || {
@@ -455,11 +426,16 @@ impl Engine {
             },
             Msg::PlaySent => self.sh().plays_sent += 1,
             // За время запроса пользователь мог уже включить музыку или сменить аккаунт.
-            Msg::Startup(gen, request, startup) => {
-                if gen == self.gen && request == self.ynison.remote_request && self.can_restore() {
-                    self.restore_startup(*startup);
+            Msg::Resume(gen, _) if gen != self.gen || self.q.current.is_some() || self.wave.fetching => {}
+            Msg::Resume(_, res) => match res {
+                Ok(Some(r)) if self.paused && self.q.current.is_none() => self.apply_resume(r),
+                Ok(_) => self.fetch_batch(),
+                Err(e) => {
+                    log(format!("продолжение: {e}"));
+                    self.error("Не удалось загрузить продолжение из Ynison");
+                    self.fetch_batch();
                 }
-            }
+            },
             Msg::Likes(uid, _) if uid != self.uid => {}
             Msg::Likes(_, res) => match res {
                 Ok(ids) => self.merge_reactions(ids, Reaction::Like),
@@ -541,7 +517,6 @@ impl Engine {
         if let Some(l) = &mut self.wave.listen {
             l.seek = true;
         }
-        self.local.dirty = true;
         self.fading = None;
         if let Some(s) = self.sink() {
             if let Err(e) = s.try_seek(Duration::from_secs_f32(sec)) {
@@ -556,53 +531,13 @@ impl Engine {
         true
     }
 
-    fn can_restore(&self) -> bool {
-        self.paused && self.q.current.is_none() && !self.wave.fetching
-    }
-
-    fn restore_startup(&mut self, startup: Startup) {
-        match startup {
-            Startup::Local(q, pos, at) => {
-                self.local.paused_at = Some(at);
-                self.restore_local(*q, pos);
-            }
-            Startup::Cloud(r, at) => {
-                self.local.paused_at = Some(at);
-                self.apply_resume(r);
-            }
-            Startup::Ask { local, cloud, at } => {
-                let Some(t) = cloud.tracks.get(cloud.index) else { return self.restore_startup(*local) };
-                let sec = cloud.position as u64;
-                self.sh().session_offer = format!("{} — {} · {}:{:02}", t.artists, t.title, sec / 60, sec % 60);
-                self.offer = Some(Box::new(Startup::Ask { local, cloud, at }));
-            }
-            Startup::Empty => self.fetch_batch(),
-        }
-    }
-
     pub(super) fn cmd(&mut self, c: Cmd) {
         if matches!(c, Cmd::PlayList { .. } | Cmd::Next | Cmd::Prev | Cmd::Jump(_) | Cmd::Wave(_) | Cmd::TuneWave(_)
             | Cmd::Seek(_) | Cmd::Resume | Cmd::PlayPause | Cmd::Shuffle(_) | Cmd::Enqueue { .. } | Cmd::Repeat(_)) {
             self.ynison.cancel_remote();
-            self.local.paused_at = None;
-            if self.offer.take().is_some() {
-                self.sh().session_offer.clear();
-            }
         }
         match c {
-            Cmd::SessionMode(mode) => self.session_mode = mode,
-            Cmd::ChooseSession(use_cloud) => {
-                self.sh().session_offer.clear();
-                if let Some(offer) = self.offer.take() {
-                    if let Startup::Ask { local, cloud, at } = *offer {
-                        if self.can_restore() {
-                            self.restore_startup(if use_cloud { Startup::Cloud(cloud, at) } else { *local });
-                        }
-                    }
-                }
-            }
             Cmd::Login(token) => {
-                self.flush_session();
                 self.account_retry = None;
                 self.reset();
                 self.reaction_writes.clear();
@@ -624,7 +559,6 @@ impl Engine {
                 });
             }
             Cmd::Logout => {
-                self.local.clear();
                 self.account_retry = None;
                 self.reset();
                 self.api = None;
@@ -639,10 +573,7 @@ impl Engine {
                 s.uid.clear();
             }
             Cmd::Resume => self.resume(),
-            Cmd::Leave(done) => {
-                self.flush_session();
-                self.leave(done);
-            }
+            Cmd::Leave(done) => self.leave(done),
             Cmd::TransferDevice(target, done) => self.transfer_device(target, done),
             Cmd::PlayPause if self.paused => self.resume(),
             Cmd::PlayPause => {
@@ -701,9 +632,6 @@ impl Engine {
             Cmd::TuneWave(settings) => {
                 self.start_wave(Source::Wave, false);
                 self.wave.session.clear();
-                self.wave.clone_pending = false;
-                self.wave.restore_last = None;
-                self.wave.wave_restored = true;
                 self.wave.tune = Some(settings);
                 self.fetch_batch_with(true);
             }
@@ -735,7 +663,6 @@ impl Engine {
                 }
             }
             Cmd::Repeat(r) => {
-                self.local.dirty = true;
                 if r != self.q.repeat {
                     self.q.repeat = r;
                     self.publish_queue();
@@ -746,7 +673,6 @@ impl Engine {
                     return;
                 }
                 self.q.enqueue(tracks, next);
-                self.local.dirty = true;
                 self.publish_queue();
                 if next {
                     self.prefetch = None;
@@ -758,7 +684,6 @@ impl Engine {
             Cmd::AllowExplicit(allow) => self.set_allow_explicit(allow),
             Cmd::Crossfade(over) => self.crossfade = over,
             Cmd::Shuffle(on) => {
-                self.local.dirty = true;
                 if self.q.set_shuffle(on) {
                     self.publish_queue();
                     self.prefetch = None;

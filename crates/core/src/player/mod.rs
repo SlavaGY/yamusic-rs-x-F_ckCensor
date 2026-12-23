@@ -1,7 +1,6 @@
 //! Движок воспроизведения: очередь, сессия волны, предзагрузка и аудиопоток.
 
 mod engine;
-mod local_session;
 mod queue;
 pub mod trailer;
 mod wave_session;
@@ -28,7 +27,7 @@ pub enum Status {
     Failed(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ListKind {
     Playlist,
     Album,
@@ -38,7 +37,7 @@ pub enum ListKind {
 }
 
 /// Что сейчас играет.
-#[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub enum Source {
     #[default]
     Wave,
@@ -58,13 +57,13 @@ impl Source {
 }
 
 /// Что играть, когда список закончится.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug)]
 pub enum After {
     Loop,
     Wave(Source),
 }
 
-#[derive(Clone, Copy, PartialEq, Default, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub enum Repeat {
     #[default]
     Off,
@@ -98,7 +97,6 @@ pub struct Shared {
     pub error: Option<(String, Instant)>,
     /// Трек продолжен с того места, где его оставили в прошлый раз: плеер виден сразу, на паузе.
     pub resumed: bool,
-    pub session_offer: String,
     /// Формат играющего файла: «MP3 320», «AAC».
     pub format: String,
     /// Сколько прослушиваний принял сервер: по нему обновляется история.
@@ -114,8 +112,6 @@ pub enum Loudness {
 }
 
 pub enum Cmd {
-    SessionMode(crate::config::SessionMode),
-    ChooseSession(bool),
     Login(String),
     Logout,
     PlayPause,
@@ -199,7 +195,7 @@ enum Msg {
     Batch { res: Res<Batch>, replace: bool, gen: u64 },
     Audio { gen: u64, res: Res<Audio> },
     Prefetch { request: u64, key: PrefetchKey, res: Res<Audio> },
-    Startup(u64, u64, Box<local_session::Startup>),
+    Resume(u64, Res<Option<Resume>>),
     Remote { request: u64, paused: bool, res: Res<Option<Resume>> },
     TransferOut,
     Claimed { res: Res<Option<Resume>>, done: Box<dyn FnOnce(Res<()>) + Send> },

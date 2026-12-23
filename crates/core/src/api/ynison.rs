@@ -2,7 +2,7 @@
 //! трек и позицию. По нему приложение продолжает с того места, где остановились здесь или в
 //! другом клиенте.
 
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -105,21 +105,13 @@ pub fn transfer(token: &str, my_id: &str, target_id: &str, now: Option<Now>) -> 
 /// Состояние плеера с сервера. Подключаемся «тенью»: в списке устройств нас не видно, и чужое
 /// состояние мы не перезаписываем.
 pub fn playing(token: &str, device_id: &str) -> Res<Playing> {
-    last_played(token, device_id).map(|(playing, _, _)| playing)
+    current_state(token, device_id)?.ok_or_else(|| "ynison: пустое состояние".into())
 }
 
-// Время самого события, а не время получения ответа или изменения громкости.
-fn playback_version(state: &Value) -> (u64, &str) {
-    let v = &state["player_state"]["status"]["version"];
-    (num(&v["timestamp_ms"]).unwrap_or_default(), v["device_id"].as_str().unwrap_or_default())
-}
-
-pub(crate) fn last_played(token: &str, device_id: &str) -> Res<(Playing, u64, String)> {
+pub(crate) fn current_state(token: &str, device_id: &str) -> Res<Option<Playing>> {
     let (mut ws, state) = connect(token, device_id, None)?;
     let _ = ws.close(None);
-    let (at, device) = playback_version(&state);
-    let playing = parse(&state).ok_or("ynison: пустое состояние")?;
-    Ok((playing, at, device.to_owned()))
+    Ok(parse(&state))
 }
 
 /// Трек в очереди, которую видят другие клиенты.
@@ -297,6 +289,26 @@ fn connect_with(token: &str, device_id: &str, active: Option<f32>, controller: b
     Ok((ws, state))
 }
 
+fn connect_addresses<T>(
+    addresses: &[SocketAddr],
+    mut connect: impl FnMut(&SocketAddr, Duration) -> std::io::Result<T>,
+) -> Res<T> {
+    let start = std::time::Instant::now();
+    let mut last = None;
+    for (i, address) in addresses.iter().enumerate() {
+        let remaining = TIMEOUT.saturating_sub(start.elapsed());
+        let budget = remaining / (addresses.len() - i) as u32;
+        if budget.is_zero() {
+            break;
+        }
+        match connect(address, budget) {
+            Ok(socket) => return Ok(socket),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.map_or_else(|| "ynison: адрес не найден".into(), |e| format!("ynison: {e}")))
+}
+
 fn open(url: &str, token: &str, protocol: &Value) -> Res<Socket> {
     let header = |v: String| HeaderValue::from_str(&v).map_err(|e| format!("ynison: {e}"));
     let mut req = url.into_client_request().map_err(|e| format!("ynison: {e}"))?;
@@ -306,12 +318,11 @@ fn open(url: &str, token: &str, protocol: &Value) -> Res<Socket> {
     h.insert("Authorization", header(format!("OAuth {token}"))?);
     let uri = req.uri();
     let host = uri.host().ok_or("ynison: нет хоста")?;
-    let addr = (host, uri.port_u16().unwrap_or(443))
+    let addresses: Vec<_> = (host, uri.port_u16().unwrap_or(443))
         .to_socket_addrs()
         .map_err(|e| format!("ynison: {e}"))?
-        .next()
-        .ok_or("ynison: адрес не найден")?;
-    let tcp = TcpStream::connect_timeout(&addr, TIMEOUT).map_err(|e| format!("ynison: {e}"))?;
+        .collect();
+    let tcp = connect_addresses(&addresses, TcpStream::connect_timeout)?;
     tcp.set_read_timeout(Some(TIMEOUT)).map_err(|e| format!("ynison: {e}"))?;
     tcp.set_write_timeout(Some(TIMEOUT)).map_err(|e| format!("ynison: {e}"))?;
     let (ws, _) = tungstenite::client_tls_with_config(req, tcp, None, None).map_err(|e| format!("ynison: {e}"))?;
@@ -494,13 +505,20 @@ fn parse(state: &Value) -> Option<Playing> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn resume_uses_status_timestamp_not_response_clock() {
-        let mut state = serde_json::json!({"timestamp_ms":9999, "player_state":{
-            "status":{"version":{"timestamp_ms":"1234","device_id":"phone"}}}});
-        assert_eq!(super::playback_version(&state), (1234, "phone"));
-        state["player_state"]["status"]["version"]["timestamp_ms"] = 2345.into();
-        assert_eq!(super::playback_version(&state), (2345, "phone"));
-        assert_eq!(super::playback_version(&serde_json::json!({})), (0, ""));
+    fn tries_next_address_after_socket_denial() {
+        let addresses = ["[::1]:443".parse().unwrap(), "127.0.0.1:443".parse().unwrap()];
+        let mut attempts = Vec::new();
+        let connected = super::connect_addresses(&addresses, |address, timeout| {
+            attempts.push(*address);
+            assert!(timeout <= super::TIMEOUT);
+            if *address == addresses[0] {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(*address)
+        });
+        assert_eq!(connected, Ok(addresses[1]));
+        assert_eq!(attempts, addresses);
+        assert!(super::connect_addresses(&[], |_, _| Ok(())).is_err());
     }
 
     #[test]

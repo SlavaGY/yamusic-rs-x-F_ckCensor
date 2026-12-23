@@ -19,9 +19,6 @@ export global Prof {
     in-out property <bool> less-ai;
     in-out property <bool> censor-on;
     in property <string> censor-status;
-    in-out property <int> session-mode;
-    in property <string> session-offer;
-    callback choose-session(bool);
     in-out property <bool> to-end;
     in-out property <bool> wave-motion;
     in-out property <bool> crossfade;
@@ -583,15 +580,6 @@ component SettingsPage inherits Screen {
             }
         }
         Section { text: "Воспроизведение"; }
-        SetRow {
-            icons: root.icons;
-            title: "При запуске";
-            text: ["Продолжать с последнего устройства", "Только с этого телефона", "Спрашивать о новой сессии"][Prof.session-mode];
-            clicked => {
-                Prof.session-mode = Prof.session-mode == 2 ? 0 : Prof.session-mode + 1;
-                Prof.changed();
-            }
-        }
         SetRow {
             icons: root.icons;
             title: "Плавный переход между треками";

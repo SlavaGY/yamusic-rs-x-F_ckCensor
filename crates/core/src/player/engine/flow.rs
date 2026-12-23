@@ -32,7 +32,7 @@ impl Engine {
         self.wave.fetching = true;
         self.wave.retry_at = None;
         let (session, queue, feedbacks) =
-            self.wave.next_batch_request(&station, &self.uid, replace, &self.q.history, self.q.current.as_ref());
+            self.wave.next_batch_request(replace, &self.q.history, self.q.current.as_ref());
         let tx = self.tx.clone();
         let gen = self.wave.batch_gen;
         let _ = self.bg.send(Box::new(move || {
@@ -43,8 +43,6 @@ impl Engine {
 
     pub(super) fn on_batch(&mut self, b: Batch, replace: bool) {
         self.wave.batch_id = b.batch_id;
-        self.wave.clone_pending = false;
-        self.wave.restore_last = None;
         if !b.session.is_empty() {
             let changed = b.session != self.wave.session;
             if changed || !b.seeds.is_empty() {
@@ -54,16 +52,12 @@ impl Engine {
             if std::mem::take(&mut self.wave.radio_started_pending) {
                 self.feedback("radioStarted", None, None);
             }
-            if changed {
-                self.wave.save_wave(&self.q.source, &self.uid, self.q.current.as_ref(), &self.bg);
-            }
         }
         self.merge_reactions(b.liked, Reaction::Like);
         if replace {
             self.prefetch = None;
         }
         self.q.merge_batch_tracks(&b.tracks, replace);
-        self.local.dirty = true;
         if replace {
             self.advance(End::Restart);
         } else if self.q.current.is_none() {
@@ -119,7 +113,6 @@ impl Engine {
         let wave = self.q.is_wave();
         let skip_current = !allow && self.q.current.as_ref().is_some_and(|t| t.explicit);
         self.q.apply_explicit_filter(allow, wave, skip_current);
-        self.local.dirty = true;
         self.prefetch = None;
         if skip_current {
             if self.q.queue.is_empty() {
@@ -228,28 +221,6 @@ impl Engine {
         } else if self.loaded {
             self.cmd(Cmd::Seek(0.0));
         }
-    }
-
-    pub(super) fn restore_local(&mut self, mut q: super::QueueState, position: f32) {
-        let Some(t) = &q.current else { return };
-        // Настройка могла измениться между загрузкой метаданных и обработкой сообщения.
-        if !crate::api::allow_explicit() {
-            if t.explicit {
-                self.fetch_batch();
-                return;
-            }
-            q.queue.retain(|t| !t.explicit);
-        }
-        self.resume_at = Some((t.id.clone(), position));
-        self.clear_queue();
-        self.q = q;
-        self.sh().source = self.q.source.clone();
-        self.paused = true;
-        self.start_current();
-        if self.q.is_wave() {
-            self.fetch_batch();
-        }
-        self.sh().resumed = true;
     }
 
     pub(super) fn apply_resume(&mut self, r: Resume) {

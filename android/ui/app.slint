@@ -3,7 +3,6 @@
 import { Icons, WheelCard, Row, ArtistCard, DeviceRow, Now, Cover, T } from "common.slint";
 import { Player } from "player.slint";
 import { MenuSheet, QualitySheet, DevicesSheet, TimerSheet, TrackSheet, PickSheet, ArtistsSheet, AboutSheet, SortSheet } from "sheets.slint";
-import { SessionOffer } from "../../ui/session_offer.slint";
 import { Prof, ProfileScreens, AboutPage, LogoutSheet } from "profile.slint";
 import { Pages, PageView, MiniPlayer, PCard, PRow, PBlock, PPage } from "pages.slint";
 
@@ -774,13 +773,6 @@ export component App inherits EdgeSwipeGuard {
         height: root.height;
     }
 
-    if root.logged-in && Prof.session-offer != "": SessionOffer {
-        width: root.width;
-        height: root.height;
-        description: Prof.session-offer;
-        choose(cloud) => { Prof.choose-session(cloud); }
-    }
-
     if Now.toast != "": Rectangle {
         x: (root.width - self.width) / 2;
         y: root.height - self.height - (player.open ? 40px : root.page-bottom);
@@ -806,9 +798,7 @@ export component App inherits EdgeSwipeGuard {
             if e.text != Key.Back {
                 return reject;
             }
-            if Prof.session-offer != "" {
-                Prof.choose-session(false);
-            } else if Prof.logout-open {
+            if Prof.logout-open {
                 Prof.logout-open = false;
             } else if Prof.about-open {
                 Prof.about-open = false;

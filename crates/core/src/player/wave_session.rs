@@ -11,31 +11,8 @@ use super::queue::QueueState;
 use super::{Job, ListKind, Repeat, Source};
 use crate::api::ynison::{Now, Playable, Playback, Playing};
 
-/// Сколько живёт сессия волны без прослушивания: оригинал начинает новую через 9 часов.
-const WAVE_SESSION_TTL: u64 = 9 * 3600;
-
 /// `from` «Моей волны» у оригинала, когда её запускают с главной.
 const WAVE_FROM: &str = "desktop-wave_landing_screen-my_wave-radio-default";
-
-struct WaveState {
-    uid: String,
-    session: String,
-    /// Последний трек волны: с ним сессия клонируется после перезапуска.
-    last: String,
-    at: u64,
-}
-
-fn load_wave_state() -> Option<WaveState> {
-    let text = std::fs::read_to_string(crate::config::dir().join("wave.json")).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let str_at = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
-    Some(WaveState {
-        uid: str_at("uid"),
-        session: str_at("session"),
-        last: str_at("last"),
-        at: v.get("at").and_then(|x| x.as_u64()).unwrap_or(0),
-    })
-}
 
 /// Где звучит трек — для `/plays`, в тех же полях, что у оригинала.
 #[derive(Clone)]
@@ -124,6 +101,13 @@ pub(super) struct Resume {
     pub order: Option<Vec<usize>>,
 }
 
+pub(super) fn fetch_resume(api: &Api) -> Res<Option<Resume>> {
+    match crate::api::ynison::current_state(api.token(), &crate::api::ynison::device_id())? {
+        Some(p) => resolve_playing(api, p),
+        None => Ok(None),
+    }
+}
+
 pub(super) fn resolve_playing(api: &Api, p: Playing) -> Res<Option<Resume>> {
     let Some(current) = p.track_id() else { return Ok(None) };
     // Волна дальше подберёт треки сама, из её очереди нужен только текущий.
@@ -176,14 +160,6 @@ pub(super) struct WaveTracker {
     pub radio_started_pending: bool,
     /// Пропуски и дослушанные треки, которые уйдут со следующим запросом треков волны.
     pub deferred: Vec<serde_json::Value>,
-    /// Станция, для которой уже проверена сохранённая сессия «Моей волны».
-    pub played_station: String,
-    /// Сессия «Моей волны» с прошлого запуска уже подхвачена (или не нашлась).
-    pub wave_restored: bool,
-    /// Сессия с прошлого запуска: первый пакет берётся её клоном.
-    pub clone_pending: bool,
-    /// Последний трек волны с прошлого запуска — queue для клона.
-    pub restore_last: Option<String>,
     /// Настройки, с которыми начать следующую сессию «Моей волны».
     pub tune: Option<Vec<String>>,
     /// Текущее прослушивание для `/plays`.
@@ -420,54 +396,6 @@ impl WaveTracker {
     pub fn reset(&mut self, api: Option<Api>, bg: &Sender<Job>) {
         self.clear_queue(api, bg);
         self.listen = None;
-        self.played_station.clear();
-        self.wave_restored = false;
-        self.clone_pending = false;
-        self.restore_last = None;
-    }
-
-    /// «Моя волна» после перезапуска продолжается клонированием прошлой сессии.
-    pub fn restore_wave(&mut self, uid: &str) {
-        let first = !std::mem::replace(&mut self.wave_restored, true);
-        let Some(w) = load_wave_state() else { return };
-        if w.uid != uid {
-            return;
-        }
-        let fresh = crate::config::now_secs().saturating_sub(w.at) < WAVE_SESSION_TTL;
-        if first && fresh && self.session.is_empty() && !w.session.is_empty() {
-            self.session = w.session;
-            self.clone_pending = true;
-            self.restore_last = Some(w.last).filter(|l| !l.is_empty());
-        }
-    }
-
-    pub fn remember_wave(&self, source: &Source, uid: &str, t: &Track, bg: &Sender<Job>) {
-        if source.station() == Some(self.played_station.as_str()) && !t.batch_id.is_empty() {
-            self.save_wave_with(source, uid, Some(t.full_id()), bg);
-        }
-    }
-
-    pub fn save_wave(&self, source: &Source, uid: &str, current: Option<&Track>, bg: &Sender<Job>) {
-        let last = current.filter(|t| !t.batch_id.is_empty()).map(|t| t.full_id());
-        self.save_wave_with(source, uid, last, bg);
-    }
-
-    fn save_wave_with(&self, source: &Source, uid: &str, last: Option<String>, bg: &Sender<Job>) {
-        if self.played_station != WAVE || source.station() != Some(WAVE) || uid.is_empty() {
-            return;
-        }
-        let w = serde_json::json!({
-            "uid": uid,
-            "session": self.session,
-            "last": last.unwrap_or_default(),
-            "at": crate::config::now_secs(),
-        });
-        let _ = bg.send(Box::new(move || {
-            let path = crate::config::dir().join("wave.json");
-            if let Err(e) = std::fs::write(&path, w.to_string()) {
-                log(format!("wave.json: {e}"));
-            }
-        }));
     }
 
     pub fn ynison_now(&self, q: &QueueState, uid: &str, playback: Playback) -> Option<Now> {
@@ -522,24 +450,14 @@ impl WaveTracker {
 
     pub fn next_batch_request(
         &mut self,
-        station: &str,
-        uid: &str,
         replace: bool,
         history: &[Track],
         current: Option<&Track>,
     ) -> (WaveSession, Vec<String>, Vec<serde_json::Value>) {
-        if self.played_station != station {
-            self.played_station = station.to_string();
-            if station == WAVE {
-                self.restore_wave(uid);
-            }
-        }
         let (session, queue) = if let Some(settings) = self.tune.take() {
             (WaveSession::Tuned(settings), Vec::new())
         } else if self.session.is_empty() {
             (WaveSession::New, if replace { Vec::new() } else { Self::rotor_queue(history, current) })
-        } else if self.clone_pending {
-            (WaveSession::Clone(self.session.clone()), self.restore_last.clone().into_iter().collect())
         } else {
             (WaveSession::Next(self.session.clone()), Self::rotor_queue(history, current))
         };

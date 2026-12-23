@@ -158,7 +158,6 @@ impl Engine {
         if let Some(l) = self.wave.listen.as_mut().filter(|_| !paused) {
             l.go();
         }
-        self.wave.remember_wave(&self.q.source, &self.uid, &t, &self.bg);
         self.progress_at = Instant::now();
         let resume = self.resume_at.take().filter(|(id, _)| *id == t.id).map(|(_, pos)| pos);
         if let Some(pos) = resume.or_else(|| self.progress_of(&t)) {

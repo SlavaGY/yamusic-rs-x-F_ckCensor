@@ -426,7 +426,7 @@ component QualityItem inherits Rectangle {
 // «Настройки звука»: выбор качества и эквалайзер.
 component SoundSettingsContent inherits Rectangle {
     width: 430px;
-    height: 497px + eq-block.height;
+    height: 417px + eq-block.height;
     property <bool> presets-open;
     in property <length> visible-top;
     in property <length> visible-height;
@@ -531,38 +531,7 @@ component SoundSettingsContent inherits Rectangle {
 
     Label {
         x: 25px;
-        y: 355px;
-        text: T.t("Продолжать при запуске");
-        font-size: Theme.font-size-label-l;
-        color: Theme.controls-color-primary-text-enabled-variant;
-    }
-    HorizontalLayout {
-        x: 25px;
-        y: 383px;
-        width: 380px;
-        height: 38px;
-        spacing: 5px;
-        for option[i] in ["С последнего", "Только здесь", "Спросить"]: Rectangle {
-            horizontal-stretch: 1;
-            border-radius: 12px;
-            background: App.session-mode == i ? #ffdc60 : Theme.controls-color-secondary-default-enabled;
-            Label {
-                text: T.t(option);
-                font-size: 13px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                color: App.session-mode == i ? #151515 : Theme.controls-color-primary-text-enabled-variant;
-            }
-            TouchArea {
-                mouse-cursor: MouseCursor.pointer;
-                clicked => { App.set-session-mode(i); }
-            }
-        }
-    }
-
-    Label {
-        x: 25px;
-        y: 447px;
+        y: 367px;
         text: T.t("Эквалайзер");
         font-size: Theme.font-size-label-l;
         font-weight: 500;
@@ -570,7 +539,7 @@ component SoundSettingsContent inherits Rectangle {
     }
     Rectangle {
         x: 373px;
-        y: 449px;
+        y: 369px;
         width: 32px;
         height: 20px;
         border-radius: 10px;
@@ -595,7 +564,7 @@ component SoundSettingsContent inherits Rectangle {
 
     // Как у оригинала: выключенный эквалайзер сворачивается за 0,2 с, окно становится ниже.
     eq-block := Rectangle {
-        y: 469px;
+        y: 389px;
         height: App.eq-on ? 259px : 0;
         clip: true;
         opacity: App.eq-on ? 1 : 0;

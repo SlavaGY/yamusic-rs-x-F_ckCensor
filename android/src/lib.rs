@@ -487,9 +487,6 @@ fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, qu
     now::set_uid(&s.uid);
     let (revision, status) = api::censor::status();
     let prof = ui.global::<Prof>();
-    if prof.get_session_offer().as_str() != s.session_offer {
-        prof.set_session_offer(s.session_offer.as_str().into());
-    }
     if prof.get_censor_status().as_str() != status {
         prof.set_censor_status(status.into());
     }
