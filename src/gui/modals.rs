@@ -489,7 +489,7 @@ impl Ctx {
         std::thread::spawn(move || {
             let (mut ok, mut failed, mut last_pct) = (0usize, 0usize, 0usize);
             for t in &tracks {
-                if stop.load(Ordering::Relaxed) {
+                if yamusic_core::api::censor::wait_for_download(&t.id, &stop).is_err() {
                     break;
                 }
                 if saved_already(&dir, t, naming) {

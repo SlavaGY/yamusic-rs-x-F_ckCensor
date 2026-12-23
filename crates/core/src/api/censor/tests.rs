@@ -5,6 +5,65 @@ use serde_json::json;
 const TEMPLATE: &str = "raw.githubusercontent.com/fcensor-data/FkCensorData_01/refs/heads/main/tracks/%%";
 
 #[test]
+fn download_uses_local_audio_and_keeps_regular_download_separate() {
+    use crate::audio::decode::Decoded;
+    use crate::data::save::{is_saved_in, save_track, saved_already, saved_stems, Naming};
+    use std::fs;
+    use std::sync::atomic::AtomicBool;
+
+    // Уникальный id, без обращения к сети и запуска фонового обновления базы.
+    let id = "9135792468123";
+    let track = parse_track(&json!({"id":id,"artists":[{"name":"Artist"}],"title":"Track",
+        "albums":[{"id":"20","trackPosition":{"index":2}}]}))
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "fc-save-{}-{}",
+        std::process::id(),
+        super::super::client::now().as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let regular = dir.join("02 - Artist - Track.mp3");
+    fs::write(&regular, b"regular").unwrap();
+    let naming = Naming::Numbered;
+    let exists = || saved_already(&dir, &track, naming);
+    let listed = || is_saved_in(&saved_stems(&dir), &track, naming);
+    assert!(exists() && listed());
+    let source = dir.join("source.mp3");
+    let bytes = include_bytes!("../../../tests/fixtures/silence.mp3");
+    fs::write(&source, bytes).unwrap();
+    {
+        let mut state = STATE.write().unwrap();
+        state.files.insert(id.into(), source.to_str().unwrap().into());
+        state.enabled = true;
+    }
+    assert!(!exists() && !listed());
+    let api = Api::local_server("http://127.0.0.1:1".into());
+    let save = |cancelled| save_track(&api, &dir, &track, naming, true, "test", &AtomicBool::new(cancelled));
+    let path = save(false).unwrap();
+    assert_eq!(path, dir.join("02 - Artist - Track [F_ckCensor].mp3"));
+    assert!(exists() && listed());
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert_eq!(fs::read(&regular).unwrap(), b"regular");
+    assert!(Decoded::open(fs::File::open(&path).unwrap()).is_ok());
+    let saved = fs::read(&path).unwrap();
+    assert_eq!(save(true).unwrap_err(), crate::api::STOPPED);
+    fs::write(&source, b"<html>not an audio stream</html>").unwrap();
+    assert!(save(false).unwrap_err().contains("F_ckCensor"));
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+    fs::remove_file(regular).unwrap();
+    {
+        let mut state = STATE.write().unwrap();
+        state.enabled = false;
+        state.files.remove(id);
+    }
+    assert!(!exists() && !listed());
+    fs::remove_file(source).unwrap();
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn priority_version_duration_and_missing_track() {
     let list = json!({"sources":[
         {"tracks":{"7":{"title":"First","artists":[{"id":42,"name":"Artist"}],

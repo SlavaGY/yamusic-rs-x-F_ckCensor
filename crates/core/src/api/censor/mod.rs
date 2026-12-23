@@ -19,6 +19,7 @@ const INTERVAL: Duration = Duration::from_secs(600);
 #[derive(Default)]
 struct State {
     enabled: bool,
+    loading: bool,
     revision: u64,
     files: std::collections::BTreeMap<String, String>,
     db: Option<Arc<Index>>,
@@ -62,6 +63,7 @@ pub fn enable(enabled: bool) {
             return;
         }
         state.enabled = enabled;
+        state.loading = enabled && state.db.is_none();
         state.revision = state.revision.wrapping_add(1);
         if enabled {
             state.status = "Загружаем базу с GitHub…".into();
@@ -89,6 +91,7 @@ pub fn enable(enabled: bool) {
                     if let Err(e) = refresh(&path, &mut etag) {
                         log(format!("F_ckCensor: {e}"));
                         let mut state = STATE.write().unwrap();
+                        state.loading = false;
                         if state.enabled {
                             state.status = match &state.db {
                                 Some(db) => format!("Кэш · {} замен · сбой обновления", db.audio.len()),
@@ -109,6 +112,7 @@ pub fn enable(enabled: bool) {
 
 fn publish(db: Index, source: &str) {
     let mut state = STATE.write().unwrap();
+    state.loading = false;
     if state.enabled {
         state.status = format!("{source} · {} замен · {} альбомов", db.audio.len(), db.albums.len());
         state.revision = state.revision.wrapping_add(1);
@@ -182,6 +186,29 @@ pub(crate) struct AudioChoice {
     pub remote: Option<String>,
 }
 
+impl AudioChoice {
+    pub(crate) fn available(&self) -> bool {
+        self.local.is_some() || self.remote.is_some()
+    }
+}
+
+/// Только для потока скачивания. При первом запуске без кэша даём базе загрузиться
+/// до проверки уже сохранённых файлов. Ручная подмена доступна сразу.
+pub fn wait_for_download(id: &str, stop: &std::sync::atomic::AtomicBool) -> Res<()> {
+    loop {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(super::STOPPED.into());
+        }
+        {
+            let state = STATE.read().unwrap();
+            if !state.loading || state.files.contains_key(id) {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 pub(crate) fn audio(id: &str) -> AudioChoice {
     let state = STATE.read().unwrap();
     if !state.enabled {
@@ -203,6 +230,21 @@ pub(crate) fn open(url: &str, from: u64) -> Res<Response> {
         return Err(r.status().to_string());
     }
     Ok(r)
+}
+
+/// Отдельный клиент без OAuth и редиректов, как при воспроизведении.
+pub(crate) fn download(url: &str, path: &std::path::Path, stop: &std::sync::atomic::AtomicBool) -> Res<u64> {
+    let response = client()?
+        .get(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .timeout(Duration::from_secs(120))
+        .send()
+        .map_err(|e| e.to_string())?;
+    if response.status() != reqwest::StatusCode::OK || response.headers().contains_key(reqwest::header::CONTENT_RANGE) {
+        return Err(format!("ожидался полный файл, HTTP {}", response.status()));
+    }
+    let expected = response.content_length();
+    super::Api::copy_to(response, expected, path, stop)
 }
 
 pub(super) fn lyrics(id: &str) -> Option<Lyrics> {

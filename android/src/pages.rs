@@ -202,6 +202,7 @@ impl PageData {
 
 struct Entry {
     id: u64,
+    revision: u64,
     key: Key,
     data: Option<PageData>,
     error: String,
@@ -247,6 +248,7 @@ struct St {
     stack: Vec<Entry>,
     tab: i32,
     serial: u64,
+    censor_revision: u64,
     cache: HashMap<Key, PageData>,
     search_timer: slint::Timer,
     /// Номер запроса поиска: устаревшие ответы не показываются.
@@ -271,6 +273,7 @@ pub fn start(ui: &App, api: Arc<Api>, player: Player) {
             stack: Vec::new(),
             tab: 0,
             serial: 0,
+            censor_revision: api::censor::status().0,
             cache: HashMap::new(),
             search_timer: slint::Timer::default(),
             search_seq: 0,
@@ -416,18 +419,27 @@ impl St {
         self.serial += 1;
         let id = self.serial;
         let cached = self.cache.get(&key).cloned();
-        self.stack.push(Entry { id, key: key.clone(), data: cached.clone(), error: String::new(), scroll: 0.0, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
+        self.stack.push(Entry { id, revision: self.censor_revision, key: key.clone(), data: cached.clone(), error: String::new(), scroll: 0.0, blocks: Rc::new(VecModel::default()), parts: Vec::new() });
         self.show();
         if cached.is_some()
             && !matches!(key, Key::Collection | Key::Likes | Key::LikedArtists | Key::Dislikes | Key::Playlists | Key::Albums | Key::Shelf | Key::NewEpisodes | Key::History)
         {
             return;
         }
+        self.load_page(id, key);
+    }
+
+    fn load_page(&self, id: u64, key: Key) {
+        let revision = self.censor_revision;
         let (api, uid) = (self.api.clone(), now::uid());
         std::thread::spawn(move || {
             let res = fetch(&api, &uid, &key);
             let _ = slint::invoke_from_event_loop(move || {
-                with(|s| s.loaded(id, key, res));
+                with(|s| {
+                    if revision == s.censor_revision {
+                        s.loaded(id, key, res);
+                    }
+                });
             });
         });
     }
@@ -461,6 +473,17 @@ impl St {
     fn show(&mut self) {
         let Some(ui) = self.ui.upgrade() else { return };
         let pages = ui.global::<Pages>();
+        // При возврате обновляем только открываемую страницу, сохраняя стек и прокрутку.
+        if let Some(e) = self.stack.last_mut().filter(|e| e.revision != self.censor_revision) {
+            e.revision = self.censor_revision;
+            let query = pages.get_query();
+            if e.key == Key::Search && !query.trim().is_empty() {
+                let _ = slint::invoke_from_event_loop(move || search_edited(query.to_string(), Duration::ZERO));
+            } else {
+                let (id, key) = (e.id, e.key.clone());
+                self.load_page(id, key);
+            }
+        }
         let is_root = self.stack.len() == 1 && self.tab != 0;
         let Some(e) = self.stack.last_mut() else {
             pages.set_shown(false);
@@ -615,8 +638,20 @@ fn card(b: usize, i: usize) {
 }
 
 /// Сменился трек или источник.
-pub fn source_changed(now: &Shared) {
-    with(|s| s.sync_here(now));
+pub fn source_changed(now: &Shared, revision: u64) {
+    with(|s| {
+        if s.censor_revision != revision {
+            s.censor_revision = revision;
+            s.cache.clear();
+            s.search_seq += 1;
+            s.search_timer.stop();
+            if let (Some(ui), Some(e)) = (s.ui.upgrade(), s.stack.last_mut()) {
+                e.scroll = ui.global::<Pages>().get_scroll();
+                s.show();
+            }
+        }
+        s.sync_here(now);
+    });
 }
 
 /// «Сегодня», «Вчера», «24 ноября», у прошлых лет с годом.

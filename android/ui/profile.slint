@@ -17,6 +17,8 @@ export global Prof {
     in-out property <int> theme;
     in-out property <bool> kids;
     in-out property <bool> less-ai;
+    in-out property <bool> censor-on;
+    in property <string> censor-status;
     in-out property <bool> to-end;
     in-out property <bool> wave-motion;
     in-out property <bool> crossfade;
@@ -478,6 +480,17 @@ component SettingsPage inherits Screen {
             title: "Эквалайзер";
             text: Prof.eq-on ? Prof.eq-presets[Prof.eq-preset] : "Выключен";
             clicked => { Prof.screen = 4; }
+        }
+        SetRow {
+            icons: root.icons;
+            title: "F_ckCensor";
+            text: Prof.censor-on ? Prof.censor-status : "Версии без цензуры при прослушивании и скачивании. База и аудио с GitHub";
+            kind: 1;
+            on: Prof.censor-on;
+            clicked => {
+                Prof.censor-on = !Prof.censor-on;
+                Prof.changed();
+            }
         }
         SetRow {
             icons: root.icons;

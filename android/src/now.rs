@@ -17,6 +17,7 @@ struct State {
     images: Images,
     uid: String,
     track: Option<Track>,
+    censor_revision: u64,
     synced: Vec<SyncLine>,
     artists: Vec<String>,
     liked_artists: HashSet<String>,
@@ -77,6 +78,7 @@ pub fn start(ui: &App, api: Arc<Api>, images: Images) {
             images,
             uid: String::new(),
             track: None,
+            censor_revision: 0,
             synced: Vec::new(),
             artists: Vec::new(),
             liked_artists: HashSet::new(),
@@ -134,11 +136,12 @@ fn load_playlists(s: &State) {
 }
 
 /// Заиграл другой трек: всё про старый убрать, про новый — запросить.
-pub fn track_changed(track: Option<&Track>) {
+pub fn track_changed(track: Option<&Track>, revision: u64) {
     with(|s| {
-        if s.track.as_ref().map(|t| &t.id) == track.map(|t| &t.id) {
+        if s.censor_revision == revision && s.track.as_ref().map(|t| &t.id) == track.map(|t| &t.id) {
             return;
         }
+        s.censor_revision = revision;
         s.track = track.cloned();
         PLAYING.with(|p| *p.borrow_mut() = track.map(|t| t.id.clone()).unwrap_or_default());
         s.synced.clear();
@@ -158,7 +161,8 @@ pub fn track_changed(track: Option<&Track>) {
         now.set_explicit(t.explicit);
         now.set_bg(t.color.map_or(slint::Color::from_rgb_u8(0x1f, 0x1f, 0x1f), |[r, g, b]| slint::Color::from_rgb_u8(r, g, b)));
         now.set_duration_text(time(t.duration_ms as f32 / 1000.0).into());
-        now.set_has_lyrics(t.lyrics);
+        let has_lyrics = t.lyrics || api::censor::has_lyrics(&t.id);
+        now.set_has_lyrics(has_lyrics);
         now.set_lyrics(ModelRc::default());
         now.set_lyric(-1);
         now.set_artist_cards(ModelRc::default());
@@ -184,11 +188,14 @@ pub fn track_changed(track: Option<&Track>) {
         image(s, first.and_then(|a| a.cover.as_ref()), px(52.0), Pic::Avatar);
         image(s, first.and_then(|a| a.cutout.as_ref()), px(355.0), Pic::Cutout);
 
-        if t.lyrics {
+        if has_lyrics {
             let (api, id) = (s.api.clone(), t.id.clone());
             std::thread::spawn(move || {
                 let res = api.lyrics(&id);
-                deliver(id, res, "текст песни", |s, ui, l| {
+                deliver(id, res, "текст песни", move |s, ui, l| {
+                    if s.censor_revision != revision {
+                        return;
+                    }
                     let lines: Vec<slint::SharedString> = if l.synced.is_empty() {
                         l.text.iter().map(|x| x.as_str().into()).collect()
                     } else {

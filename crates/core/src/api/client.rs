@@ -519,12 +519,24 @@ impl Api {
 
     /// Скачать файл потоком на диск; поднятый `stop` прерывает загрузку на следующем куске.
     pub fn download_to(&self, url: &str, path: &std::path::Path, stop: &std::sync::atomic::AtomicBool) -> Res<u64> {
-        use std::io::{Read as _, Write as _};
-        let mut resp = self.http.get(url).send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
+        let resp = self.http.get(url).send().map_err(|e| format!("сеть: {}", crate::config::chain(&e)))?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
         let expected = resp.content_length();
+        Self::copy_to(resp, expected, path, stop)
+    }
+
+    pub(crate) fn copy_to(
+        mut source: impl std::io::Read,
+        expected: Option<u64>,
+        path: &std::path::Path,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Res<u64> {
+        use std::io::Write as _;
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
         let mut f = std::fs::File::create(path).map_err(|e| format!("файл: {e}"))?;
         let mut buf = vec![0u8; 64 * 1024];
         let mut n = 0u64;
@@ -532,7 +544,7 @@ impl Api {
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(STOPPED.into());
             }
-            let k = resp.read(&mut buf).map_err(|e| format!("загрузка прервалась: {e}"))?;
+            let k = source.read(&mut buf).map_err(|e| format!("загрузка прервалась: {e}"))?;
             if k == 0 {
                 break;
             }

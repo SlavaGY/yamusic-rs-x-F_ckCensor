@@ -53,6 +53,10 @@ pub fn bind(ui: &App, player: &Player) {
     });
     apply_theme(ui);
     p.set_kids(!c.allow_explicit);
+    api::censor::set_files(&c.censor_files);
+    api::censor::enable(c.fck_censor);
+    p.set_censor_on(c.fck_censor);
+    p.set_censor_status(api::censor::status().1.into());
     p.set_to_end(c.add_to_end);
     p.set_wave_motion(c.wave_motion);
     p.set_crossfade(c.crossfade_secs > 0);
@@ -86,6 +90,11 @@ pub fn bind(ui: &App, player: &Player) {
             pl.send(Cmd::AllowExplicit(allow));
         }
         c.allow_explicit = allow;
+        if c.fck_censor != p.get_censor_on() {
+            c.fck_censor = p.get_censor_on();
+            api::censor::enable(c.fck_censor);
+            p.set_censor_status(api::censor::status().1.into());
+        }
         c.add_to_end = p.get_to_end();
         c.wave_motion = p.get_wave_motion();
         let crossfade = if p.get_crossfade() { c.crossfade_len() } else { 0 };

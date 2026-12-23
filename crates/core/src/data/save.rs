@@ -1,7 +1,8 @@
 //! Сохранение трека в файл с тегами: общее для десктопа и Android.
 
-use crate::api::{Api, Track, STOPPED};
+use crate::api::{censor, Api, Res, Track, STOPPED};
 use crate::config::log;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -50,11 +51,23 @@ pub enum Naming {
 }
 
 pub fn track_file_stem(t: &Track, naming: Naming) -> String {
+    download_stem(t, naming, censor::has_audio(&t.id))
+}
+
+fn download_stem(t: &Track, naming: Naming, replacement: bool) -> String {
+    let suffix = if replacement { " [F_ckCensor]" } else { "" };
     let name = format!("{} - {}", t.artists, t.title);
-    match (naming, t.position) {
-        (Naming::Numbered, Some(n)) => file_name_max(&format!("{n:02} - {name}"), 120),
-        _ => file_name_max(&name, 120),
-    }
+    let name = match (naming, t.position) {
+        (Naming::Numbered, Some(n)) => format!("{n:02} - {name}"),
+        _ => name,
+    };
+    file_name_max(&name, 120 - suffix.len()) + suffix
+}
+
+fn matches_saved(t: &Track, naming: Naming, exists: impl Fn(&str) -> bool) -> bool {
+    let replacement = censor::has_audio(&t.id);
+    exists(&download_stem(t, naming, replacement))
+        || (!replacement && exists(&file_name_max(&format!("{} — {}", t.artists, t.title), 120)))
 }
 
 /// Папка списка внутри папки загрузок: альбом ложится в «Исполнитель/Альбом» с номерами треков.
@@ -68,11 +81,10 @@ pub fn list_dir(album_artist: Option<&str>, title: &str) -> (std::path::PathBuf,
 /// Трек уже скачан: готовый файл (не `.part`) с ненулевым размером.
 pub fn saved_already(dir: &std::path::Path, t: &Track, naming: Naming) -> bool {
     // Загрузки со старым именем через длинное тире второй раз не качаем.
-    let old = file_name_max(&format!("{} — {}", t.artists, t.title), 120);
-    [track_file_stem(t, naming), old].iter().any(|stem| {
+    matches_saved(t, naming, |stem| {
         ["mp3", "m4a", "aac", "flac"]
             .iter()
-            .any(|e| std::fs::metadata(dir.join(format!("{stem}.{e}"))).is_ok_and(|m| m.len() > 0))
+            .any(|e| std::fs::metadata(dir.join(format!("{stem}.{e}"))).is_ok_and(|m| m.is_file() && m.len() > 0))
     })
 }
 
@@ -86,7 +98,7 @@ pub fn saved_stems(dir: &std::path::Path) -> std::collections::HashSet<String> {
             if !matches!(ext.as_str(), "mp3" | "m4a" | "aac" | "flac") {
                 return None;
             }
-            if !e.metadata().is_ok_and(|m| m.len() > 0) {
+            if !e.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
                 return None;
             }
             Some(p.file_stem()?.to_str()?.to_lowercase())
@@ -99,22 +111,70 @@ pub fn is_saved_in(stems: &std::collections::HashSet<String>, t: &Track, naming:
     if stems.is_empty() {
         return false;
     }
-    stems.contains(&track_file_stem(t, naming).to_lowercase())
-        || stems.contains(&file_name_max(&format!("{} — {}", t.artists, t.title), 120).to_lowercase())
+    matches_saved(t, naming, |stem| stems.contains(&stem.to_lowercase()))
 }
 
-/// Скачать трек: сначала в `.part`, теги — в mp3 и FLAC, и только после этого переименовать в
-/// готовое имя. Обрыв оставит лишь `.part`, который следующая попытка перезапишет.
-/// Скачать трек в `dir`. Поднятый `stop` прерывает загрузку, недокачанный файл удаляется.
-pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, flac: bool, vendor: &str, stop: &AtomicBool) -> Result<std::path::PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let stem = track_file_stem(t, naming);
-    let part = dir.join(format!("{stem}.part"));
-    let mut last = String::new();
-    for attempt in 0..3 {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_secs(2 * attempt));
+fn check_stop(stop: &AtomicBool) -> Res<()> {
+    if stop.load(Ordering::Relaxed) { Err(STOPPED.into()) } else { Ok(()) }
+}
+
+/// Проверяем первым декодированным пакетом, чтобы не сохранить HTML или Git LFS pointer как MP3.
+fn validate_audio(path: &Path) -> Res<()> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    crate::audio::decode::Decoded::open(file).map(|_| ())
+}
+
+fn copy_local(path: &Path, part: &Path, stop: &AtomicBool) -> Res<()> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err("нет аудиофайла".into());
+    }
+    Api::copy_to(file, Some(meta.len()), part, stop)?;
+    validate_audio(part)
+}
+
+fn retry_download(stop: &AtomicBool, mut download: impl FnMut() -> Res<()>) -> Res<()> {
+    let mut retries = 0;
+    loop {
+        check_stop(stop)?;
+        match download() {
+            Err(e) if retries < 2 && e != STOPPED => {
+                retries += 1;
+                for _ in 0..20 * retries {
+                    check_stop(stop)?;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            result => return result,
         }
+    }
+}
+
+/// Если замена известна, ошибку её загрузки показываем пользователю.
+/// В файл с меткой F_ckCensor не должен попасть обычный поток Яндекса.
+fn download_replacement(
+    choice: &censor::AudioChoice, part: &Path, stop: &AtomicBool,
+    fetch: impl Fn(&str, &Path, &AtomicBool) -> Res<u64>,
+) -> Res<()> {
+    check_stop(stop)?;
+    if let Some(local) = &choice.local {
+        match copy_local(Path::new(local), part, stop) {
+            Ok(()) => return Ok(()),
+            Err(e) if choice.remote.is_none() || e == STOPPED => return Err(e),
+            Err(e) => log(format!("F_ckCensor: локальная подмена недоступна ({e}), пробуем базу")),
+        }
+    }
+    let url = choice.remote.as_deref().ok_or("нет аудиозамены")?;
+    retry_download(stop, || {
+        fetch(url, part, stop)?;
+        check_stop(stop)?;
+        validate_audio(part)
+    })
+}
+
+fn download_yandex(api: &Api, t: &Track, flac: bool, part: &Path, stop: &AtomicBool) -> Res<()> {
+    retry_download(stop, || {
         let url = || {
             if flac {
                 match api.flac_url(&t.id) {
@@ -124,26 +184,34 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
                 }
             }
             // Без «Скачивать в FLAC» файл — mp3, даже если плеер играет lossless.
-            api.mp3_url(&t.id, crate::api::QUALITY.load(std::sync::atomic::Ordering::Relaxed)).map(|link| link.url)
+            api.mp3_url(&t.id, crate::api::QUALITY.load(Ordering::Relaxed)).map(|link| link.url)
         };
-        match url().and_then(|u| api.download_to(&u, &part, stop)) {
-            Ok(n) if n > 0 => {
-                last.clear();
-                break;
-            }
-            Ok(_) => last = "пустой файл".into(),
-            Err(e) => last = e,
+        if api.download_to(&url()?, part, stop)? == 0 {
+            return Err("пустой файл".into());
         }
-        if stop.load(Ordering::Relaxed) {
-            last = STOPPED.into();
-            break;
+        Ok(())
+    })
+}
+
+/// Скачать трек в `dir`. Поднятый `stop` прерывает загрузку, недокачанный файл удаляется.
+pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, flac: bool, vendor: &str, stop: &AtomicBool) -> Result<std::path::PathBuf, String> {
+    censor::wait_for_download(&t.id, stop)?;
+    let choice = censor::audio(&t.id);
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let stem = download_stem(t, naming, choice.available());
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temp = format!(".yamusic-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let part = dir.join(format!("{temp}.part"));
+    let tagged = dir.join(format!("{temp}.tagged.part"));
+    let finish = || -> Res<PathBuf> {
+        if choice.available() {
+            download_replacement(&choice, &part, stop, censor::download).map_err(|e| {
+                if e == STOPPED { e } else { format!("F_ckCensor: {e}") }
+            })?;
+        } else {
+            download_yandex(api, t, flac, &part, stop)?;
         }
-    }
-    if !last.is_empty() {
-        let _ = std::fs::remove_file(&part);
-        return Err(last);
-    }
-    let finish = || -> Result<std::path::PathBuf, String> {
+        check_stop(stop)?;
         let mut head = [0u8; 16];
         {
             use std::io::Read as _;
@@ -155,29 +223,34 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
         }
         let ext = audio_ext(&head);
         let path = dir.join(format!("{stem}.{ext}"));
+        if let Some(local) = &choice.local {
+            if let Ok(dest) = path.canonicalize() {
+                if Path::new(local).canonicalize().is_ok_and(|src| src == dest) {
+                    return Ok(path);
+                }
+            }
+        }
         let remux = flac && ext == "m4a";
         let title = if t.version.is_empty() { t.title.clone() } else { format!("{} ({})", t.title, t.version) };
         let cover = if ext == "mp3" || remux { t.cover_url(400).and_then(|u| api.fetch_bytes(&u).ok()) } else { None };
+        check_stop(stop)?;
         let tags = super::tags::Tags { title: &title, artist: &t.artists, album: &t.album_title, year: t.year, track: t.position, cover: cover.as_deref() };
         if remux {
             let path = dir.join(format!("{stem}.flac"));
-            let tmp = dir.join(format!("{stem}.flac.part"));
-            match crate::audio::flac::from_mp4(&part, &tmp, super::tags::flac_blocks(&tags, vendor)) {
+            match crate::audio::flac::from_mp4(&part, &tagged, super::tags::flac_blocks(&tags, vendor)) {
                 Ok(()) => {
-                    let _ = std::fs::remove_file(&part);
-                    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+                    check_stop(stop)?;
+                    std::fs::rename(&tagged, &path).map_err(|e| e.to_string())?;
                     return Ok(path);
                 }
                 // Не разобрали MP4 — сохраним как .m4a, FLAC в нём тоже играется.
                 Err(e) => {
-                    let _ = std::fs::remove_file(&tmp);
                     log(format!("flac {}: {e}", t.id));
                 }
             }
         }
         if ext == "mp3" {
             let tag = super::tags::id3(&tags);
-            let tagged = dir.join(format!("{stem}.tagged.part"));
             {
                 use std::io::{Read as _, Seek as _, Write as _};
                 let mut src = std::fs::File::open(&part).map_err(|e| e.to_string())?;
@@ -190,16 +263,38 @@ pub fn save_track(api: &Api, dir: &std::path::Path, t: &Track, naming: Naming, f
                 std::io::copy(&mut src, &mut out).map_err(|e| e.to_string())?;
                 out.sync_all().map_err(|e| e.to_string())?;
             }
-            let _ = std::fs::remove_file(&part);
+            check_stop(stop)?;
             std::fs::rename(&tagged, &path).map_err(|e| e.to_string())?;
         } else {
             std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
         }
         Ok(path)
     };
-    finish().inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })
+    let result = finish();
+    let _ = std::fs::remove_file(&part);
+    let _ = std::fs::remove_file(&tagged);
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn replacement_tries_remote_after_missing_local_and_validates_stream() {
+    let path = std::env::temp_dir().join(format!("fc-remote-{}.part", std::process::id()));
+    let stop = AtomicBool::new(false);
+    let choice = censor::AudioChoice {
+        local: Some(path.with_extension("missing").to_string_lossy().into_owned()),
+        remote: Some("https://raw.githubusercontent.com/fcensor-data/FkCensorData_01/main/tracks/7?v=3".into()),
+    };
+    let bytes = include_bytes!("../../tests/fixtures/native.flac");
+    download_replacement(&choice, &path, &stop, |url, part, stop| {
+        assert!(url.ends_with("/7?v=3"));
+        Api::copy_to(&bytes[..], Some(bytes.len() as u64), part, stop)
+    }).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(Api::copy_to(&bytes[..], Some(10000), &path, &stop).is_err());
+    std::fs::write(&path, b"version https://git-lfs.github.com/spec/v1").unwrap();
+    assert!(validate_audio(&path).is_err());
+    std::fs::remove_file(path).unwrap();
 }
 
 #[cfg(test)]

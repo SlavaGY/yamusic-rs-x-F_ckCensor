@@ -914,8 +914,10 @@ export component Player inherits Rectangle {
     }
     Text {
         y: root.header-y + 15px;
-        width: root.width;
+        x: 56px;
+        width: root.width - 160px;
         text: Now.source;
+        overflow: elide;
         color: #ffffffe6;
         font-size: 14px;
         font-weight: 500;

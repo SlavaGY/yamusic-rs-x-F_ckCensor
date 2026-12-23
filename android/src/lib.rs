@@ -485,8 +485,13 @@ fn timer_text(sec: f32) -> String {
 fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, queue: &Rc<RefCell<Vec<String>>>) {
     let s = player.state();
     now::set_uid(&s.uid);
-    now::track_changed(s.track.as_ref());
-    pages::source_changed(&s);
+    let (revision, status) = api::censor::status();
+    let prof = ui.global::<Prof>();
+    if prof.get_censor_status().as_str() != status {
+        prof.set_censor_status(status.into());
+    }
+    now::track_changed(s.track.as_ref(), revision);
+    pages::source_changed(&s, revision);
     let now = ui.global::<Now>();
     now.set_track_id(s.track.as_ref().map(|t| t.id.as_str()).unwrap_or("").into());
     now.set_playing(s.playing);
@@ -513,7 +518,10 @@ fn sync(ui: &App, player: &Player, wave: &Rc<RefCell<Option<wave_gl::Wave>>>, qu
         Source::Seed { header, .. } => header.as_str(),
         Source::List { title, .. } => title.as_str(),
     };
-    now.set_source(source.into());
+    now.set_source(match s.format.as_str() {
+        "F_ckCensor" | "Локальный" => format!("{} · {source}", s.format).into(),
+        _ => source.into(),
+    });
     let pill = match &s.source {
         Source::Wave => "",
         Source::Seed { title, .. } if !title.is_empty() => title.as_str(),
